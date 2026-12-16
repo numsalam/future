@@ -1,0 +1,57 @@
+# FUTURE demo: research pipeline with a human gate.
+# Run:
+#   python -m future run examples/research.future --seed 42 \
+#       --input query="quantum computing" --yes
+
+agent Researcher {
+    model: mock
+    system: "You find credible sources."
+    grants: web.search, web.fetch          # deny-by-default: only these tools
+    budget: 50000 tokens, 0.50 usd         # hard caps, enforced by the runtime
+}
+
+agent Summarizer {
+    model: mock
+    system: "You write tight summaries."
+    budget: 20000 tokens
+}
+
+agent Auditor {
+    model: mock
+    system: "You verify claims."
+    budget: 20000 tokens
+}
+
+schema Summary {
+    title: string
+    confidence: number
+}
+
+workflow Research {
+    input: query (string)
+
+    step find {
+        agent: Researcher
+        prompt: "Find sources on {query}"
+        yields: sources (list)
+        retry: 2 backoff exponential
+    }
+
+    fork {
+        branch summarize {
+            agent: Summarizer
+            prompt: "Summarize {find.sources}"
+            yields: summary (map)
+            validate: Summary
+        }
+        branch factcheck {
+            agent: Auditor
+            prompt: "Verify {find.sources}"
+            yields: verdict (bool)
+        }
+    }
+
+    gate human_review when summarize.confidence < 0.7
+
+    output: summarize.title
+}

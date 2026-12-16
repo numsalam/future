@@ -1,0 +1,21 @@
+# FUTURE hello-world: one agent, one step, one output.
+#
+#   python -m future run examples/minimal.future --input topic="moon bases"
+
+agent Greeter {
+    model: mock
+    system: "You answer in one short sentence."
+    budget: 1000 tokens
+}
+
+workflow Hello {
+    input: topic (string)
+
+    step greet {
+        agent: Greeter
+        prompt: "Say hello to {topic}."
+        yields: greeting (string)
+    }
+
+    output: greet.greeting
+}

@@ -1,0 +1,124 @@
+# FUTURE — the agent language
+
+**Invent. Compile. Inspire.** — FUTURE is a domain-specific language for orchestrating AI agents
+with a security mindset. Existing agent frameworks are libraries with deny-nothing defaults;
+FUTURE makes safety a *language-level construct*.
+
+```future
+agent Researcher {
+    model: mock
+    system: "You find credible sources."
+    grants: web.search, web.fetch          # deny-by-default: only these tools
+    budget: 50000 tokens, 0.50 usd         # hard caps, enforced by the runtime
+}
+
+agent Summarizer {
+    model: mock
+    system: "You write tight summaries."
+    budget: 20000 tokens
+}
+
+agent Auditor {
+    model: mock
+    system: "You verify claims."
+    budget: 20000 tokens
+}
+
+schema Summary {
+    title: string
+    confidence: number
+}
+
+workflow Research {
+    input: query (string)
+
+    step find {
+        agent: Researcher
+        prompt: "Find sources on {query}"
+        yields: sources (list)
+        retry: 2 backoff exponential
+    }
+
+    fork {
+        branch summarize {
+            agent: Summarizer
+            prompt: "Summarize {find.sources}"
+            yields: summary (map)
+            validate: Summary
+        }
+        branch factcheck {
+            agent: Auditor
+            prompt: "Verify {find.sources}"
+            yields: verdict (bool)
+        }
+    }
+
+    gate human_review when summarize.confidence < 0.7
+
+    output: summarize.title
+}
+```
+
+## Design pillars
+
+1. **Deny-by-default permissions** — tools must be explicitly granted, scoped `read`/`mutate`
+2. **Budgets as syntax** — token/cost caps declared inline, enforced at runtime (fail-closed)
+3. **Human gates** — first-class approval steps (`gate ... when ...`); without an approver they DENY
+4. **Full audit journal** — every prompt, tool call, and decision journaled automatically (JSONL)
+5. **Deterministic by default** — seeded mock backend; runs are reproducible with zero API keys
+
+## Status
+
+Built for the [Syntax Summit](https://syntax-summit.devpost.com/) hackathon (deadline Jan 14, 2027).
+
+- [x] Language spec v0.1 ([SPEC.md](SPEC.md))
+- [x] Lexer
+- [x] Parser + AST (recursive descent, strict duplicate-field rejection)
+- [x] Static checker (SPEC §9: grants, cycles, references, domains — all diagnostics at once)
+- [x] Interpreter (permissions, budgets, gates, retries, JSONL journal, exit codes)
+- [x] Mock backend + built-in tools + CLI (`check` / `run`)
+- [x] Examples + [language reference](docs/LANGUAGE.md)
+- [ ] Demo video
+
+## Usage
+
+```
+python -m future check examples/research.future
+python -m future run examples/research.future --seed 42 \
+    --input query="quantum computing" --yes
+python -m future run examples/research.future --seed 42 \
+    --input query="quantum computing" --journal run.jsonl
+```
+
+Exit codes: `0` success, `1` workflow failure, `2` static/validation error,
+`3` budget/timeout abort, `4` gate denial. Every run writes a JSONL audit journal
+(default `journal/<workflow>-<seed>-<timestamp>.jsonl`).
+
+## Examples
+
+| Example | Shows |
+|---|---|
+| [minimal.future](examples/minimal.future) | the smallest program |
+| [research.future](examples/research.future) | grants, budgets, fork, schema validation, conditional gate |
+| [code-review.future](examples/code-review.future) | read-only vs mutate agents, human gate before mutation |
+| [data-pipeline.future](examples/data-pipeline.future) | fan-out, explicit `requires`, seconds budget, publish gate |
+
+```
+python -m future run examples/code-review.future --seed 7 \
+    --input patch="fix null-pointer deref in parser"
+# → future: gate 'approve_report' denied   (exit 4 — no file written)
+
+python -m future run examples/code-review.future --seed 7 \
+    --input patch="fix null-pointer deref in parser" --yes
+# → gate approved, report.md written by the granted fs.write
+```
+
+Full construct-by-construct documentation: [docs/LANGUAGE.md](docs/LANGUAGE.md).
+
+Run the tests:
+
+```
+python -m pytest tests/ -q        # 197 tests
+```
+
+Pure Python 3 standard library. No dependencies, no API keys required.

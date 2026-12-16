@@ -1,0 +1,227 @@
+"""Command-line interface: `python -m future check|run FILE` (README).
+
+Exit codes per SPEC.md §6: 0 success, 1 workflow failure, 2 static or
+validation error, 3 budget/timeout abort, 4 gate denial. Gates default
+to DENY in non-interactive runs — approval must be explicit (--yes).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+
+from future import checker, interp, lexer, nodes, parser
+from future.backend import MockBackend
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Entry point; returns the process exit code."""
+    args = _build_arg_parser().parse_args(argv)
+    try:
+        with open(args.file, "r", encoding="utf-8") as handle:
+            source = handle.read()
+    except OSError as exc:
+        print(f"future: cannot read {args.file}: {exc}", file=sys.stderr)
+        return 2
+    try:
+        program = parser.parse(source)
+    except (lexer.LexError, parser.ParseError) as exc:
+        print(f"future: syntax error: {exc}", file=sys.stderr)
+        return 2
+    diagnostics = checker.check_program(program)
+    if diagnostics:
+        for diag in diagnostics:
+            print(f"future: error: {diag}", file=sys.stderr)
+        return 2
+    if args.command == "check":
+        return _report_check_ok(program)
+    return _run(args, program)
+
+
+def _report_check_ok(program: nodes.Program) -> int:
+    counts: dict[str, int] = {}
+    for decl in program.declarations:
+        key = type(decl).__name__.removesuffix("Decl").lower()
+        counts[key] = counts.get(key, 0) + 1
+    summary = ", ".join(f"{n} {k}s" for k, n in sorted(counts.items()))
+    print(f"OK: {summary or 'empty program'}")
+    return 0
+
+
+def _run(args: argparse.Namespace, program: nodes.Program) -> int:
+    workflows = [
+        d for d in program.declarations if isinstance(d, nodes.WorkflowDecl)
+    ]
+    if args.workflow is not None:
+        wf = next((w for w in workflows if w.name == args.workflow), None)
+        if wf is None:
+            print(
+                f"future: no workflow named {args.workflow!r}", file=sys.stderr
+            )
+            return 2
+    elif len(workflows) == 1:
+        wf = workflows[0]
+    else:
+        print("future: multiple workflows; use --workflow NAME", file=sys.stderr)
+        return 2
+    try:
+        inputs = _collect_inputs(wf, args.input)
+    except interp.ValidationError as exc:
+        print(f"future: {exc}", file=sys.stderr)
+        return 2
+    journal_path = args.journal or os.path.join(
+        "journal",
+        f"{wf.name}-{args.seed}-"
+        f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}.jsonl",
+    )
+    _ensure_parent(journal_path)
+    journal = interp.Journal(path=journal_path)
+    if args.yes:
+        gate_mode, approver = "auto", (lambda gate_name: True)
+    elif sys.stdin.isatty():
+        gate_mode, approver = "interactive", _interactive_approver
+    else:
+        gate_mode, approver = "deny", None
+    config = interp.RunConfig(
+        seed=args.seed,
+        run_dir=args.run_dir,
+        gate_approver=approver,
+        gate_mode=gate_mode,
+    )
+    runner = interp.Interpreter(program, MockBackend(seed=args.seed), journal,
+                                config)
+    try:
+        result = runner.run(wf.name, inputs)
+    except interp.ValidationError as exc:
+        print(f"future: {exc}", file=sys.stderr)
+        return 2
+    except interp.WorkflowFailure as exc:
+        print(f"future: workflow failed: {exc}", file=sys.stderr)
+        return 1
+    except interp.RunAbort as exc:
+        print(f"future: aborted: {exc}", file=sys.stderr)
+        return 3
+    except interp.GateDenied as exc:
+        print(f"future: {exc}", file=sys.stderr)
+        return 4
+    print(json.dumps(result, indent=2, default=str))
+    print(f"journal: {journal_path}", file=sys.stderr)
+    return 0
+
+
+def _collect_inputs(wf: nodes.WorkflowDecl, raw: list[str]) -> dict:
+    """Convert NAME=VALUE strings against the declared inputs."""
+    given: dict[str, str] = {}
+    for item in raw:
+        name, sep, value = item.partition("=")
+        if not sep or not name:
+            raise interp.ValidationError(
+                f"--input expects NAME=VALUE, got {item!r}"
+            )
+        given[name] = value
+    converted: dict[str, object] = {}
+    for inp in wf.inputs:
+        if inp.name not in given:
+            raise interp.ValidationError(
+                f"missing input {inp.name!r} ({inp.type_name})"
+            )
+        converted[inp.name] = _convert_input(
+            inp.name, given[inp.name], inp.type_name
+        )
+    extra = sorted(set(given) - {inp.name for inp in wf.inputs})
+    if extra:
+        raise interp.ValidationError(
+            f"undeclared input(s): {', '.join(extra)}"
+        )
+    return converted
+
+
+def _convert_input(name: str, value: str, type_name: str) -> object:
+    if type_name == "string":
+        return value
+    if type_name == "bool":
+        if value in ("true", "false"):
+            return value == "true"
+        raise interp.ValidationError(
+            f"input {name!r}: expected true/false, got {value!r}"
+        )
+    if type_name == "number":
+        try:
+            return int(value)
+        except ValueError:
+            try:
+                return float(value)
+            except ValueError as exc:
+                raise interp.ValidationError(
+                    f"input {name!r}: expected a number, got {value!r}"
+                ) from exc
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError as exc:
+        raise interp.ValidationError(
+            f"input {name!r}: expected {type_name} JSON, got {value!r}"
+        ) from exc
+    if not interp.type_ok(parsed, type_name):
+        raise interp.ValidationError(
+            f"input {name!r}: expected {type_name} JSON, got {value!r}"
+        )
+    return parsed
+
+
+def _interactive_approver(gate_name: str) -> bool:
+    try:
+        answer = input(f"gate {gate_name!r}: approve? [y/N] ")
+    except EOFError:
+        return False
+    return answer.strip().lower() in ("y", "yes")
+
+
+def _ensure_parent(path: str) -> None:
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+
+
+def _build_arg_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(
+        prog="future",
+        description="FUTURE agent language toolchain (mock backend by default)",
+    )
+    sub = ap.add_subparsers(dest="command", required=True)
+    p_check = sub.add_parser(
+        "check", help="parse and statically check a .future file"
+    )
+    p_check.add_argument("file", help="path to a .future source file")
+    p_run = sub.add_parser(
+        "run", help="execute a workflow (deterministic mock backend)"
+    )
+    p_run.add_argument("file", help="path to a .future source file")
+    p_run.add_argument(
+        "--workflow", help="workflow to run (default: the only one)"
+    )
+    p_run.add_argument(
+        "--seed", type=int, default=42, help="mock backend seed (default: 42)"
+    )
+    p_run.add_argument(
+        "--journal",
+        help="journal path (default: journal/<wf>-<seed>-<ts>.jsonl)",
+    )
+    p_run.add_argument(
+        "--run-dir", default=".", help="sandbox directory for fs tools"
+    )
+    p_run.add_argument(
+        "--yes",
+        action="store_true",
+        help="auto-approve gates (recorded in the journal)",
+    )
+    p_run.add_argument(
+        "--input",
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
+        help="workflow input (repeatable)",
+    )
+    return ap

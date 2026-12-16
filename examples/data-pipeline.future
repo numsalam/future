@@ -1,0 +1,66 @@
+# FUTURE demo: fan-out analysis with explicit dependencies and a
+# conditional publish gate. The Publisher may POST results — but a human
+# approves first whenever the trend score looks weak (score < 0.5).
+#
+#   python -m future run examples/data-pipeline.future --seed 3 \
+#       --input dataset="q3 sales" --yes
+
+agent Fetcher {
+    model: mock
+    system: "You fetch dataset pages."
+    grants: web.fetch
+    budget: 20000 tokens
+}
+
+agent Analyst {
+    model: mock
+    system: "You analyze data."
+    budget: 30000 tokens, 10 seconds    # time is a budget unit too
+}
+
+agent Publisher {
+    model: mock
+    system: "You publish finished results."
+    grants: http.post mutate
+    budget: 10000 tokens
+}
+
+schema Analysis {
+    headline: string
+    score: number
+}
+
+workflow Pipeline {
+    input: dataset (string)
+
+    step fetch {
+        agent: Fetcher
+        prompt: "Fetch the dataset page for {dataset}."
+        yields: raw (string)
+    }
+
+    fork {
+        branch trends {
+            agent: Analyst
+            prompt: "Analyze trends in {fetch.raw}."
+            yields: trend_report (map)
+            validate: Analysis
+        }
+        branch outliers {
+            agent: Analyst
+            prompt: "Find outliers in {fetch.raw}."
+            yields: outlier_count (number)
+        }
+    }
+
+    gate confirm_publish when trends.score < 0.5
+
+    step publish {
+        agent: Publisher
+        prompt: "Publish {trends.headline} with {outliers.outlier_count} outliers."
+        requires: trends, outliers
+        yields: receipt (string)
+    }
+
+    output: publish.receipt
+}

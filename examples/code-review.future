@@ -1,0 +1,52 @@
+# FUTURE demo: human approval BEFORE an agent may touch the filesystem.
+#
+# The Reviewer can read code but never mutate it. The Writer may write a
+# report — but only after the human gate approves. Run it without --yes
+# and the gate DENIES (fail-closed, exit 4). With --yes it approves and
+# the Writer saves report.md into the run directory.
+#
+#   python -m future run examples/code-review.future --seed 7 \
+#       --input patch="fix null-pointer deref in parser" --yes
+
+agent Reviewer {
+    model: mock
+    system: "You review code changes."
+    grants: fs.read                     # read-only: this agent cannot mutate
+    budget: 30000 tokens
+    retries: 1                          # agent-level default for its steps
+}
+
+agent Writer {
+    model: mock
+    system: "You write review reports."
+    grants: fs.write mutate             # mutation is explicit, and scoped
+    budget: 10000 tokens, 0.10 usd
+}
+
+schema Review {
+    verdict: string
+    severity: number
+    notes: list
+}
+
+workflow CodeReview {
+    input: patch (string)
+
+    step review {
+        agent: Reviewer
+        prompt: "Review this patch: {patch}."
+        yields: findings (map)
+        validate: Review
+        retry: 2 backoff linear
+        timeout: 5 seconds
+    }
+
+    gate approve_report                 # unconditional: a human always decides
+
+    step file_report {
+        agent: Writer
+        prompt: "Write the review report for {review.verdict}."
+    }
+
+    output: review.verdict
+}

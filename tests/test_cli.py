@@ -1,0 +1,152 @@
+"""End-to-end CLI tests: `python -m future check|run` via subprocess."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+EXAMPLE = PROJECT_ROOT / "examples" / "research.future"
+
+
+def cli(*argv, cwd=PROJECT_ROOT):
+    """Run the CLI as a real subprocess; stdin is never a tty."""
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(PROJECT_ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+    return subprocess.run(
+        [sys.executable, "-m", "future", *argv],
+        capture_output=True,
+        text=True,
+        cwd=cwd,
+        timeout=60,
+        stdin=subprocess.DEVNULL,
+        env=env,
+    )
+
+
+class TestCheck:
+    def test_example_checks_clean(self):
+        proc = cli("check", str(EXAMPLE))
+        assert proc.returncode == 0
+        assert proc.stdout.startswith("OK:")
+        assert "3 agents" in proc.stdout
+
+    def test_syntax_error_exits_2(self, tmp_path):
+        bad = tmp_path / "bad.future"
+        bad.write_text("agent {", encoding="utf-8")
+        proc = cli("check", str(bad))
+        assert proc.returncode == 2
+        assert "syntax error" in proc.stderr
+
+    def test_static_error_exits_2(self, tmp_path):
+        bad = tmp_path / "bad.future"
+        bad.write_text(
+            "workflow W { step s { agent: Ghost } }", encoding="utf-8"
+        )
+        proc = cli("check", str(bad))
+        assert proc.returncode == 2
+        assert "unknown agent 'Ghost'" in proc.stderr
+
+
+class TestRun:
+    def test_example_runs_with_yes(self, tmp_path):
+        journal = tmp_path / "run.jsonl"
+        proc = cli(
+            "run", str(EXAMPLE),
+            "--seed", "42",
+            "--input", "query=quantum computing",
+            "--yes",
+            "--journal", str(journal),
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert json.loads(proc.stdout)  # output is valid JSON
+        lines = journal.read_text(encoding="utf-8").strip().splitlines()
+        records = [json.loads(line) for line in lines]
+        assert records[0]["kind"] == "run_start"
+        assert records[0]["gate_mode"] == "auto"
+        assert records[-1]["kind"] == "run_end"
+        assert records[-1]["status"] == "ok"
+        kinds = {r["kind"] for r in records}
+        assert {"prompt", "model_response", "tool_call", "budget", "gate"} <= kinds
+
+    def test_missing_input_exits_2(self, tmp_path):
+        proc = cli("run", str(EXAMPLE), "--yes")
+        assert proc.returncode == 2
+        assert "missing input 'query'" in proc.stderr
+
+    def test_undeclared_input_exits_2(self, tmp_path):
+        proc = cli(
+            "run", str(EXAMPLE), "--input", "query=x", "--input", "extra=1"
+        )
+        assert proc.returncode == 2
+        assert "undeclared input" in proc.stderr
+
+    def test_gate_denied_without_yes_exits_4(self, tmp_path):
+        gated = tmp_path / "gated.future"
+        gated.write_text(
+            'agent A { model: mock } workflow W { '
+            'step s { agent: A, prompt: "p", yields: x (string) } '
+            "gate final output: s.x }",
+            encoding="utf-8",
+        )
+        proc = cli(
+            "run", str(gated), "--journal", str(tmp_path / "j.jsonl")
+        )
+        assert proc.returncode == 4
+        assert "denied" in proc.stderr
+
+    def test_gate_approved_with_yes_exits_0(self, tmp_path):
+        gated = tmp_path / "gated.future"
+        gated.write_text(
+            'agent A { model: mock } workflow W { '
+            'step s { agent: A, prompt: "p", yields: x (string) } '
+            "gate final output: s.x }",
+            encoding="utf-8",
+        )
+        proc = cli(
+            "run", str(gated), "--yes", "--journal", str(tmp_path / "j.jsonl")
+        )
+        assert proc.returncode == 0, proc.stderr
+
+    def test_budget_abort_exits_3(self, tmp_path):
+        tight = tmp_path / "tight.future"
+        tight.write_text(
+            'agent A { model: mock, budget: 1 tokens } workflow W { '
+            'step s { agent: A, prompt: "hello there friend", '
+            'yields: x (string) } }',
+            encoding="utf-8",
+        )
+        proc = cli("run", str(tight), "--journal", str(tmp_path / "j.jsonl"))
+        assert proc.returncode == 3
+        assert "budget exceeded" in proc.stderr
+
+    def test_multiple_workflows_require_selection(self, tmp_path):
+        multi = tmp_path / "multi.future"
+        multi.write_text(
+            'agent A { model: mock } '
+            'workflow W1 { step s { agent: A, prompt: "p", yields: x (string) } output: s.x } '
+            'workflow W2 { step t { agent: A, prompt: "q", yields: y (string) } output: t.y }',
+            encoding="utf-8",
+        )
+        proc = cli("run", str(multi))
+        assert proc.returncode == 2
+        assert "multiple workflows" in proc.stderr
+        proc = cli("run", str(multi), "--workflow", "W2", "--yes")
+        assert proc.returncode == 0, proc.stderr
+
+    def test_default_journal_created(self, tmp_path):
+        simple = tmp_path / "simple.future"
+        simple.write_text(
+            'agent A { model: mock } workflow W { '
+            'step s { agent: A, prompt: "p", yields: x (string) } }',
+            encoding="utf-8",
+        )
+        proc = cli("run", str(simple), "--yes", cwd=tmp_path)
+        assert proc.returncode == 0, proc.stderr
+        assert "journal:" in proc.stderr
+        journal_dir = tmp_path / "journal"
+        assert journal_dir.is_dir()
+        assert list(journal_dir.glob("W-42-*.jsonl"))

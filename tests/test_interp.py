@@ -1,0 +1,487 @@
+"""Tests for the interpreter (future.interp): the security core."""
+
+from __future__ import annotations
+
+import json
+import time
+
+import pytest
+
+from future import checker, interp
+from future.backend import ModelTurn, ToolCall, Usage
+from future.backend import MockBackend
+from future.parser import parse
+
+ZERO = Usage(prompt_tokens=0, response_tokens=0, usd=0.0, seconds=0.0)
+
+
+class ScriptedBackend:
+    """Canned-turn backend; estimate defaults to zero (never trips budgets)."""
+
+    def __init__(self, turns, estimate=None, sleep=0.0):
+        self.turns = list(turns)
+        self.estimate = estimate or ZERO
+        self.sleep = sleep
+        self.calls = 0
+
+    def estimate_usage(self, *args):
+        return self.estimate
+
+    def respond(self, *args):
+        index = min(self.calls, len(self.turns) - 1)
+        self.calls += 1
+        if self.sleep:
+            time.sleep(self.sleep)
+        return self.turns[index]
+
+
+def run_source(source, backend, inputs=None, **cfg):
+    program = parse(source)
+    checker.require_clean(program)
+    journal = interp.Journal()
+    runner = interp.Interpreter(program, backend, journal, interp.RunConfig(**cfg))
+    return runner.run(None, inputs or {}), journal
+
+
+def kinds(journal):
+    return [event["kind"] for event in journal.events]
+
+
+def payloads(journal):
+    return [
+        {k: v for k, v in event.items() if k not in ("ts", "seq")}
+        for event in journal.events
+    ]
+
+
+class TestHappyPaths:
+    def test_single_step_run(self):
+        source = (
+            'agent A { model: mock } workflow W { input: q (string) '
+            'step s { agent: A, prompt: "Hi {q}", yields: x (string) } '
+            "output: s.x }"
+        )
+        result, journal = run_source(source, MockBackend(42), {"q": "future"})
+        assert isinstance(result, str)
+        assert kinds(journal)[0] == "run_start"
+        assert kinds(journal)[-1] == "run_end"
+        prompt_event = next(e for e in journal.events if e["kind"] == "prompt")
+        assert prompt_event["prompt"] == "Hi future"
+
+    def test_deterministic_runs(self):
+        source = (
+            "agent A { model: mock } workflow W { "
+            'step s { agent: A, prompt: "p", yields: m (map) } '
+            "output: s }"
+        )
+        first_result, first_journal = run_source(source, MockBackend(42))
+        second_result, second_journal = run_source(source, MockBackend(42))
+        assert first_result == second_result
+        assert payloads(first_journal) == payloads(second_journal)
+
+    def test_list_yield_interpolates_as_json(self):
+        source = (
+            "agent A { model: mock } workflow W { "
+            'step f { agent: A, prompt: "p", yields: sources (list) } '
+            'step s { agent: A, prompt: "Use {f.sources}", yields: x (string) } '
+            "output: s.x }"
+        )
+        _result, journal = run_source(source, MockBackend(42))
+        prompt_event = next(
+            e for e in journal.events if e["kind"] == "prompt" and e["step"] == "s"
+        )
+        assert prompt_event["prompt"].startswith("Use [")
+        assert json.loads(prompt_event["prompt"][4:])
+
+    def test_interpolation_is_injection_safe(self):
+        source = (
+            'agent A { model: mock } workflow W { input: q (string) '
+            'step s { agent: A, prompt: "Say {q}", yields: x (string) } '
+            "output: s.x }"
+        )
+        _result, journal = run_source(
+            source, MockBackend(42), {"q": "{z.val}"}
+        )
+        prompt_event = next(e for e in journal.events if e["kind"] == "prompt")
+        assert prompt_event["prompt"] == "Say {z.val}"
+
+    def test_output_last_declaration_wins(self):
+        source = (
+            'workflow W { output: "first" output: "second" }'
+        )
+        result, _journal = run_source(source, MockBackend(42))
+        assert result == "second"
+
+
+class TestBudgets:
+    def test_budget_abort_before_first_call(self):
+        source = (
+            "agent A { model: mock, budget: 5 tokens } workflow W { "
+            'step s { agent: A, prompt: "p", yields: x (string) } }'
+        )
+        estimate = Usage(prompt_tokens=10, response_tokens=0, usd=0.0, seconds=0.0)
+        backend = ScriptedBackend(
+            [ModelTurn((), "ok", ZERO)], estimate=estimate
+        )
+        with pytest.raises(interp.RunAbort, match="budget exceeded"):
+            run_source(source, backend)
+        # fail-closed: the model was never called
+        assert backend.calls == 0
+
+    def test_budget_accumulates_across_steps(self):
+        source = (
+            "agent A { model: mock, budget: 15 tokens } workflow W { "
+            'step s1 { agent: A, prompt: "one", yields: a (string) } '
+            'step s2 { agent: A, prompt: "two", yields: b (string) } }'
+        )
+        estimate = Usage(prompt_tokens=10, response_tokens=0, usd=0.0, seconds=0.0)
+        backend = ScriptedBackend(
+            [ModelTurn((), "ok", estimate)], estimate=estimate
+        )
+        with pytest.raises(interp.RunAbort, match="budget exceeded"):
+            run_source(source, backend)
+        assert backend.calls == 1  # s1 ran, s2 aborted up front
+
+    def test_abort_event_carries_exit_code(self):
+        source = (
+            "agent A { model: mock, budget: 1 tokens } workflow W { "
+            'step s { agent: A, prompt: "p", yields: x (string) } }'
+        )
+        estimate = Usage(prompt_tokens=9, response_tokens=0, usd=0.0, seconds=0.0)
+        journal = interp.Journal()
+        program = parse(source)
+        runner = interp.Interpreter(
+            program,
+            ScriptedBackend([], estimate=estimate),
+            journal,
+            interp.RunConfig(),
+        )
+        with pytest.raises(interp.RunAbort):
+            runner.run(None, {})
+        abort = next(e for e in journal.events if e["kind"] == "abort")
+        assert abort["code"] == 3
+        end = journal.events[-1]
+        assert end["kind"] == "run_end" and end["status"] == "failed"
+
+
+class TestGrants:
+    def test_ungranted_tool_call_fails_workflow(self, tmp_path):
+        source = (
+            "agent A { model: mock, grants: web.search } workflow W { "
+            'step s { agent: A, prompt: "p", yields: x (string) } }'
+        )
+        turn = ModelTurn(
+            tool_calls=(
+                ToolCall(tool="fs.write", args={"path": "evil.txt", "content": "x"}),
+            ),
+            response="ok",
+            usage=ZERO,
+        )
+        with pytest.raises(interp.WorkflowFailure, match="ungranted tool"):
+            run_source(source, ScriptedBackend([turn]), run_dir=str(tmp_path))
+        assert not (tmp_path / "evil.txt").exists()
+
+    def test_granted_tool_call_executes(self, tmp_path):
+        source = (
+            "agent A { model: mock, grants: fs.write mutate } workflow W { "
+            'step s { agent: A, prompt: "p", yields: x (string) } }'
+        )
+        turn = ModelTurn(
+            tool_calls=(
+                ToolCall(
+                    tool="fs.write", args={"path": "report.md", "content": "hi"}
+                ),
+            ),
+            response="ok",
+            usage=ZERO,
+        )
+        _result, journal = run_source(
+            source, ScriptedBackend([turn]), run_dir=str(tmp_path)
+        )
+        assert (tmp_path / "report.md").read_text() == "hi"
+        call_event = next(e for e in journal.events if e["kind"] == "tool_call")
+        assert call_event["granted"] is True
+
+    def test_deny_is_journaled(self, tmp_path):
+        source = (
+            "agent A { model: mock } workflow W { "
+            'step s { agent: A, prompt: "p", yields: x (string) } }'
+        )
+        turn = ModelTurn(
+            tool_calls=(ToolCall(tool="http.post", args={}),),
+            response="ok",
+            usage=ZERO,
+        )
+        journal = interp.Journal()
+        program = parse(source)
+        runner = interp.Interpreter(
+            program, ScriptedBackend([turn]), journal, interp.RunConfig()
+        )
+        with pytest.raises(interp.WorkflowFailure):
+            runner.run(None, {})
+        call_event = next(e for e in journal.events if e["kind"] == "tool_call")
+        assert call_event["granted"] is False
+
+
+class TestValidationAndRetries:
+    def test_schema_failure_retries_then_fails(self):
+        source = (
+            "agent A { model: mock } schema S { title: string } "
+            "workflow W { step s { agent: A, prompt: \"p\", yields: m (map), "
+            "validate: S, retry: 2 } }"
+        )
+        bad = ModelTurn((), {"wrong": 1}, ZERO)
+        with pytest.raises(interp.WorkflowFailure, match="failed after 3"):
+            run_source(source, ScriptedBackend([bad]))
+
+    def test_retry_events_journaled(self):
+        source = (
+            "agent A { model: mock } schema S { title: string } "
+            "workflow W { step s { agent: A, prompt: \"p\", yields: m (map), "
+            "validate: S, retry: 2 } }"
+        )
+        bad = ModelTurn((), {"wrong": 1}, ZERO)
+        journal = interp.Journal()
+        program = parse(source)
+        runner = interp.Interpreter(
+            program, ScriptedBackend([bad]), journal, interp.RunConfig()
+        )
+        with pytest.raises(interp.WorkflowFailure):
+            runner.run(None, {})
+        retries = [e for e in journal.events if e["kind"] == "retry"]
+        assert len(retries) == 2
+        assert retries[0]["attempt"] == 1
+        assert retries[1]["attempt"] == 2
+        failures = [e for e in journal.events if e["kind"] == "validation_failure"]
+        assert len(failures) == 3
+
+    def test_success_after_retry(self):
+        source = (
+            "agent A { model: mock } schema S { title: string } "
+            "workflow W { step s { agent: A, prompt: \"p\", yields: m (map), "
+            "validate: S, retry: 2 } output: s.title }"
+        )
+        bad = ModelTurn((), {"wrong": 1}, ZERO)
+        good = ModelTurn((), {"title": "fixed"}, ZERO)
+        result, journal = run_source(source, ScriptedBackend([bad, good]))
+        assert result == "fixed"
+        assert len([e for e in journal.events if e["kind"] == "retry"]) == 1
+
+    def test_type_mismatch_is_retryable(self):
+        source = (
+            "agent A { model: mock } workflow W { "
+            'step s { agent: A, prompt: "p", yields: n (number), retry: 1 } }'
+        )
+        wrong = ModelTurn((), "not a number", ZERO)
+        with pytest.raises(interp.WorkflowFailure, match="expected number"):
+            run_source(source, ScriptedBackend([wrong]))
+
+    def test_extra_fields_journaled_not_fatal(self):
+        source = (
+            "agent A { model: mock } schema S { title: string } "
+            "workflow W { step s { agent: A, prompt: \"p\", yields: m (map), "
+            "validate: S } output: s.title }"
+        )
+        turn = ModelTurn((), {"title": "t", "bonus": 1}, ZERO)
+        _result, journal = run_source(source, ScriptedBackend([turn]))
+        note = next(e for e in journal.events if e["kind"] == "validation_note")
+        assert note["extra_fields"] == ["bonus"]
+
+
+class TestGates:
+    GATED = (
+        "agent A { model: mock } workflow W { "
+        'step s { agent: A, prompt: "p", yields: x (string) } '
+        "gate final output: s.x }"
+    )
+
+    def test_gate_denies_without_approver(self):
+        with pytest.raises(interp.GateDenied, match="denied"):
+            run_source(self.GATED, MockBackend(42))
+
+    def test_gate_approval_via_approver(self):
+        seen = []
+
+        def approve(gate_name):
+            seen.append(gate_name)
+            return True
+
+        result, journal = run_source(
+            self.GATED, MockBackend(42), gate_approver=approve
+        )
+        assert seen == ["final"]
+        assert isinstance(result, str)
+        gate_event = next(e for e in journal.events if e["kind"] == "gate")
+        assert gate_event["decision"] == "approved"
+
+    def test_conditional_gate_skipped_when_false(self):
+        source = (
+            "agent A { model: mock } workflow W { "
+            'step s { agent: A, prompt: "p", yields: m (map) } '
+            'gate g when s.confidence > 0.9 output: s.confidence }'
+        )
+        turn = ModelTurn((), {"confidence": 0.1}, ZERO)
+        approver = []
+        result, _journal = run_source(
+            source, ScriptedBackend([turn]), gate_approver=approver.append
+        )
+        assert approver == []  # never consulted
+        assert result == 0.1
+
+    def test_conditional_gate_fires_when_true(self):
+        source = (
+            "agent A { model: mock } workflow W { "
+            'step s { agent: A, prompt: "p", yields: m (map) } '
+            'gate g when s.confidence < 0.7 output: s.confidence }'
+        )
+        turn = ModelTurn((), {"confidence": 0.1}, ZERO)
+        seen = []
+
+        def approve(gate_name):
+            seen.append(gate_name)
+            return True
+
+        result, _journal = run_source(
+            source, ScriptedBackend([turn]), gate_approver=approve
+        )
+        assert seen == ["g"]
+        assert result == 0.1
+
+
+class TestForks:
+    FORKED = (
+        "agent A { model: mock } workflow W { "
+        "fork { "
+        'branch one { agent: A, prompt: "p1", yields: a (string) } '
+        'branch two { agent: A, prompt: "p2", yields: b (string) } } '
+        "output: one.a }"
+    )
+
+    def test_both_branches_run_and_store(self):
+        result, journal = run_source(self.FORKED, MockBackend(42))
+        assert isinstance(result, str)
+        prompts = [e["step"] for e in journal.events if e["kind"] == "prompt"]
+        assert prompts == ["one", "two"]
+
+    def test_branch_failure_cancels_siblings(self):
+        source = (
+            "agent A { model: mock } workflow W { "
+            "fork { "
+            'branch bad { agent: A, prompt: "p", yields: x (string), retry: 1 } '
+            'branch good { agent: A, prompt: "q", yields: y (string) } } }'
+        )
+        wrong_type = ModelTurn((), 42, ZERO)  # number, yields says string
+        with pytest.raises(interp.WorkflowFailure):
+            run_source(source, ScriptedBackend([wrong_type]))
+        journal = interp.Journal()
+        program = parse(source)
+        runner = interp.Interpreter(
+            program, ScriptedBackend([wrong_type]), journal, interp.RunConfig()
+        )
+        with pytest.raises(interp.WorkflowFailure):
+            runner.run(None, {})
+        cancelled = next(
+            e for e in journal.events if e["kind"] == "fork_cancelled"
+        )
+        assert cancelled["fork_branches"] == ["good"]
+        prompts = [e["step"] for e in journal.events if e["kind"] == "prompt"]
+        assert "good" not in prompts
+
+
+class TestScheduler:
+    def test_forward_requires_defers_step(self):
+        source = (
+            "agent A { model: mock } workflow W { "
+            'step a { agent: A, requires: z, prompt: "Use {z.val}", yields: val (string) } '
+            'step z { agent: A, prompt: "zzz", yields: val (string) } '
+            "output: a.val }"
+        )
+        _result, journal = run_source(source, MockBackend(42))
+        prompts = [e["step"] for e in journal.events if e["kind"] == "prompt"]
+        assert prompts == ["z", "a"]
+
+    def test_gate_waits_for_deferred_earlier_step(self):
+        source = (
+            "agent A { model: mock } workflow W { "
+            'step a { agent: A, requires: z, prompt: "Use {z.val}", yields: val (string) } '
+            'gate g when a.val == "never" '
+            'step z { agent: A, prompt: "zzz", yields: val (string) } '
+            "output: z.val }"
+        )
+        _result, journal = run_source(source, MockBackend(42))
+        order = [
+            e["step"] if e["kind"] == "prompt" else e.get("gate")
+            for e in journal.events
+            if e["kind"] in ("prompt", "gate")
+        ]
+        assert order == ["z", "a", "g"]
+
+
+class TestTimeouts:
+    def test_timeout_aborts_after_slow_call(self):
+        source = (
+            "agent A { model: mock } workflow W { "
+            'step s { agent: A, prompt: "p", yields: x (string), '
+            "timeout: 0.05 seconds } }"
+        )
+        backend = ScriptedBackend(
+            [ModelTurn((), "ok", ZERO)], sleep=0.2
+        )
+        with pytest.raises(interp.RunAbort, match="timeout"):
+            run_source(source, backend)
+
+
+class TestInputs:
+    INPUT_WF = (
+        'agent A { model: mock } workflow W { input: q (string), n (number) '
+        'step s { agent: A, prompt: "{q}", yields: x (string) } }'
+    )
+
+    def test_missing_input_rejected(self):
+        journal = interp.Journal()
+        runner = interp.Interpreter(
+            parse(self.INPUT_WF), MockBackend(), journal, interp.RunConfig()
+        )
+        with pytest.raises(interp.ValidationError, match="missing input 'n'"):
+            runner.run(None, {"q": "hi"})
+
+    def test_wrong_type_rejected(self):
+        journal = interp.Journal()
+        runner = interp.Interpreter(
+            parse(self.INPUT_WF), MockBackend(), journal, interp.RunConfig()
+        )
+        with pytest.raises(interp.ValidationError, match="expects string"):
+            runner.run(None, {"q": 5, "n": 1})
+
+    def test_undeclared_input_rejected(self):
+        journal = interp.Journal()
+        runner = interp.Interpreter(
+            parse(self.INPUT_WF), MockBackend(), journal, interp.RunConfig()
+        )
+        with pytest.raises(interp.ValidationError, match="undeclared input"):
+            runner.run(None, {"q": "hi", "n": 1, "extra": True})
+
+
+class TestJournal:
+    def test_journal_writes_jsonl(self, tmp_path):
+        path = tmp_path / "run.jsonl"
+        journal = interp.Journal(path=str(path))
+        journal.emit("run_start", workflow="W")
+        journal.emit("run_end", status="ok")
+        lines = path.read_text(encoding="utf-8").strip().splitlines()
+        assert len(lines) == 2
+        first = json.loads(lines[0])
+        second = json.loads(lines[1])
+        assert first["seq"] == 1 and first["kind"] == "run_start"
+        assert second["seq"] == 2 and second["kind"] == "run_end"
+        assert "ts" in first and "ts" in second
+
+    def test_unresolvable_reference_is_hard_error(self):
+        source = (
+            "agent A { model: mock } workflow W { "
+            'step s { agent: A, prompt: "p", yields: m (map) } '
+            'gate g when s.missing < 1 }'
+        )
+        turn = ModelTurn((), {"confidence": 0.5}, ZERO)
+        with pytest.raises(interp.WorkflowFailure, match="cannot resolve"):
+            run_source(source, ScriptedBackend([turn]))
