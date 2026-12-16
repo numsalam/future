@@ -9,6 +9,7 @@ the journal. Exit-code mapping lives with the caller (cli.py).
 from __future__ import annotations
 
 import json
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -42,6 +43,10 @@ class ValidationError(Exception):
 
 class _Retryable(Exception):
     """An attempt failure that retry policy may recover from."""
+
+
+class _ForkCancelled(Exception):
+    """A concurrent fork branch stopped because a sibling failed."""
 
 
 _RETRY_BASE_SECONDS = 0.05
@@ -120,6 +125,22 @@ class Journal:
             with open(self.path, "a", encoding="utf-8") as handle:
                 handle.write(json.dumps(record, default=str) + "\n")
 
+    def extend(self, records: list[dict]) -> None:
+        """Replay buffered events (branch journals) in order.
+
+        Seq numbers are reassigned on this journal so the audit trail stays
+        monotonic; timestamps are the originals — they record when each
+        event actually happened, which is the honest audit.
+        """
+        for record in records:
+            self._seq += 1
+            entry = dict(record)
+            entry["seq"] = self._seq
+            self.events.append(entry)
+            if self.path is not None:
+                with open(self.path, "a", encoding="utf-8") as handle:
+                    handle.write(json.dumps(entry, default=str) + "\n")
+
 
 GateApprover = Callable[[str], bool]
 
@@ -132,6 +153,7 @@ class RunConfig:
     run_dir: str = "."
     gate_approver: GateApprover | None = None  # None = deny (fail-closed)
     gate_mode: str = "deny"  # "deny" | "interactive" | "auto"
+    concurrent_forks: bool = False  # sequential is the deterministic default
 
 
 class Interpreter:
@@ -163,6 +185,32 @@ class Interpreter:
         self._context: dict[str, object] = {}
         self._spent: dict[str, dict[str, float]] = {}
         self._positions: dict[str, int] = {}
+        # concurrency state (no-ops on the sequential default path)
+        self._tls = threading.local()
+        self._budget_lock = threading.Lock()
+        self._reserved: dict[str, dict[str, float]] = {}
+
+    def _active_journal(self) -> Journal:
+        """The journal this thread's events belong to (branch buffer or main)."""
+        local = getattr(self._tls, "journal", None)
+        return local if local is not None else self._journal
+
+    def _check_cancelled(self) -> None:
+        """Stop this branch at the next seam if a sibling failed (v0.2)."""
+        cancel = getattr(self._tls, "cancel", None)
+        if cancel is not None and cancel.is_set():
+            raise _ForkCancelled("fork cancelled: sibling branch failed")
+
+    def _tool_gate(self) -> None:
+        """Declaration-order turnstile for tool side effects (v0.2 forks).
+
+        Branch i's tool calls wait for branch i-1's step to finish, so tool
+        results match a sequential run exactly; the model-call seam — the
+        slow part — still runs in parallel.
+        """
+        gate = getattr(self._tls, "tool_gate", None)
+        if gate is not None:
+            gate()
 
     def _backend_for(self, agent: nodes.AgentDecl) -> Backend:
         """Pick the backend wired for the agent's model (fail closed)."""
@@ -190,6 +238,7 @@ class Interpreter:
             seed=self._cfg.seed,
             inputs=inputs,
             gate_mode=self._cfg.gate_mode,
+            forks="concurrent" if self._cfg.concurrent_forks else "sequential",
         )
         try:
             self._run_items(wf)
@@ -284,7 +333,10 @@ class Interpreter:
             elif kind == "gate":
                 self._run_gate(item)
             else:  # fork
-                self._run_fork(item)
+                if self._cfg.concurrent_forks:
+                    self._run_fork_concurrent(item)
+                else:
+                    self._run_fork(item)
                 done.update(branch.name for branch in item.branches)
 
     def _ready(self, entry: tuple, done: set[str]) -> bool:
@@ -343,6 +395,130 @@ class Interpreter:
                     )
                 raise
 
+    def _run_fork_concurrent(self, fork: nodes.ForkDecl) -> None:
+        """Opt-in concurrent branches (v0.2); the journal stays sequential.
+
+        Each branch runs on its own thread against a private buffered
+        journal. At the barrier: budget totals are reconciled in
+        declaration order, buffers flush into the main journal in
+        declaration order, and the first failure (lowest branch index)
+        cancels its siblings and fails the workflow.
+        """
+        cancel = threading.Event()
+        tools_done = [threading.Event() for _ in fork.branches]
+        results: list[tuple[str, Exception | None] | None] = [None] * len(
+            fork.branches
+        )
+        buffers: list[Journal | None] = [None] * len(fork.branches)
+        pre_fork = {agent: dict(units) for agent, units in self._spent.items()}
+
+        def runner(index: int, branch: nodes.BranchDecl) -> None:
+            buffer = Journal()
+            buffers[index] = buffer
+            self._tls.journal = buffer
+            self._tls.cancel = cancel
+            self._tls.tool_gate = self._make_tool_gate(index, tools_done, cancel)
+            try:
+                self._run_step(branch.step)
+                results[index] = ("ok", None)
+            except _ForkCancelled:
+                results[index] = ("cancelled", None)
+            except (WorkflowFailure, RunAbort, GateDenied) as exc:
+                cancel.set()
+                results[index] = ("failed", exc)
+            except Exception as exc:  # fail closed: nothing is swallowed
+                cancel.set()
+                results[index] = (
+                    "failed",
+                    WorkflowFailure(f"branch {branch.name!r}: {exc}"),
+                )
+            finally:
+                self._tls.journal = None
+                self._tls.cancel = None
+                self._tls.tool_gate = None
+                tools_done[index].set()
+
+        threads = [
+            threading.Thread(target=runner, args=(i, b), name=f"fork-{b.name}")
+            for i, b in enumerate(fork.branches)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        for index, result in enumerate(results):
+            if result is None:  # a thread died without reporting — fail closed
+                results[index] = (
+                    "failed",
+                    WorkflowFailure(
+                        f"branch {fork.branches[index].name!r} reported no result"
+                    ),
+                )
+
+        # deterministic budget totals: replay actual usage in declaration order
+        running = {agent: dict(units) for agent, units in pre_fork.items()}
+        for buffer in buffers:
+            for event in buffer.events:
+                if event["kind"] != "budget":
+                    continue
+                units = running.setdefault(event["agent"], {})
+                usage = event["usage"]
+                units["tokens"] = (
+                    units.get("tokens", 0.0)
+                    + usage["prompt_tokens"]
+                    + usage["response_tokens"]
+                )
+                units["usd"] = units.get("usd", 0.0) + usage["usd"]
+                units["seconds"] = units.get("seconds", 0.0) + usage["seconds"]
+                event["spent"] = dict(units)
+        self._spent = running
+
+        for buffer in buffers:
+            self._journal.extend(buffer.events)
+
+        failed = [
+            (index, result[1])
+            for index, result in enumerate(results)
+            if result is not None and result[0] == "failed"
+        ]
+        if failed:
+            _index, exc = min(failed, key=lambda pair: pair[0])
+            cancelled = [
+                branch.name
+                for index, branch in enumerate(fork.branches)
+                if results[index] is not None and results[index][0] == "cancelled"
+            ]
+            if cancelled:
+                self._journal.emit(
+                    "fork_cancelled",
+                    fork_branches=cancelled,
+                    reason="sibling branch failed",
+                )
+            raise exc
+
+    def _make_tool_gate(
+        self,
+        index: int,
+        tools_done: list[threading.Event],
+        cancel: threading.Event,
+    ) -> Callable[[], None]:
+        """Build branch i's turnstile: its tools wait for branch i-1's step."""
+        state = {"entered": False}
+
+        def gate() -> None:
+            if state["entered"]:
+                return
+            state["entered"] = True
+            if index > 0:
+                previous = tools_done[index - 1]
+                while not previous.wait(0.05):
+                    if cancel.is_set():
+                        raise _ForkCancelled("fork cancelled: sibling failed")
+            self._check_cancelled()
+
+        return gate
+
     # ------------------------------------------------------------------
     # steps (SPEC.md §3.3)
 
@@ -354,7 +530,7 @@ class Interpreter:
         granted = tuple(grants.items())
         schema = self._schemas.get(step.validate) if step.validate else None
         prompt = self._interpolate(step.prompt or "")
-        self._journal.emit(
+        self._active_journal().emit(
             "prompt", step=step.name, agent=agent.name, prompt=prompt
         )
         retry = self._effective_retry(step, agent)
@@ -365,6 +541,7 @@ class Interpreter:
         )
         attempt = 0
         while True:
+            self._check_cancelled()
             attempt += 1
             try:
                 response = self._attempt(
@@ -405,7 +582,8 @@ class Interpreter:
                 f"attempt(s): {exc}"
             ) from exc
         delay = self._backoff_delay(retry.backoff, attempt)
-        self._journal.emit(
+        self._check_cancelled()
+        self._active_journal().emit(
             "retry", step=step.name, attempt=attempt, delay_seconds=delay
         )
         time.sleep(delay)
@@ -427,37 +605,53 @@ class Interpreter:
             agent.name, agent.system, prompt, yields_type, schema, granted
         )
         self._budget_check(agent, estimate)
-        turn = backend.respond(
-            agent.name, agent.system, prompt, yields_type, schema, granted
-        )
-        self._journal.emit(
-            "model_response",
-            step=step.name,
-            response=turn.response,
-            usage=asdict(turn.usage),
-        )
-        if deadline is not None and time.monotonic() > deadline:
-            raise RunAbort(
-                f"timeout: step {step.name!r} exceeded {timeout_seconds} seconds"
+        reconciled = False
+        try:
+            turn = backend.respond(
+                agent.name, agent.system, prompt, yields_type, schema, granted
             )
-        for call in turn.tool_calls:
-            self._run_tool_call(step, agent, grants, call)
-        self._budget_spend(agent, step.name, turn.usage)
-        if step.yields is not None and not type_ok(turn.response, yields_type):
-            self._journal.emit(
-                "validation_failure",
+            self._active_journal().emit(
+                "model_response",
                 step=step.name,
-                errors=[
-                    f"expected {yields_type}, got {type(turn.response).__name__}"
-                ],
+                response=turn.response,
+                usage=asdict(turn.usage),
             )
-            raise _Retryable(
-                f"response is {type(turn.response).__name__}, "
-                f"expected {yields_type}"
+            self._check_cancelled()
+            if deadline is not None and time.monotonic() > deadline:
+                raise RunAbort(
+                    f"timeout: step {step.name!r} exceeded {timeout_seconds} seconds"
+                )
+            for call in turn.tool_calls:
+                self._run_tool_call(step, agent, grants, call)
+            totals = self._budget_spend(agent, turn.usage, estimate)
+            reconciled = True
+            caps = {cap.unit: cap.amount for cap in agent.budgets}
+            self._active_journal().emit(
+                "budget",
+                step=step.name,
+                agent=agent.name,
+                usage=asdict(turn.usage),
+                spent=totals,
+                caps=caps,
             )
-        if schema is not None:
-            self._check_schema(step, schema, turn.response)
-        return turn.response
+            if step.yields is not None and not type_ok(turn.response, yields_type):
+                self._active_journal().emit(
+                    "validation_failure",
+                    step=step.name,
+                    errors=[
+                        f"expected {yields_type}, got {type(turn.response).__name__}"
+                    ],
+                )
+                raise _Retryable(
+                    f"response is {type(turn.response).__name__}, "
+                    f"expected {yields_type}"
+                )
+            if schema is not None:
+                self._check_schema(step, schema, turn.response)
+            return turn.response
+        finally:
+            if not reconciled:
+                self._budget_release(agent, estimate)
 
     def _run_tool_call(
         self,
@@ -469,7 +663,7 @@ class Interpreter:
         spec = toolreg.spec_for(call.tool)
         granted = spec is not None and grants.get(call.tool) == spec.tool_class
         if not granted:
-            self._journal.emit(
+            self._active_journal().emit(
                 "tool_call",
                 step=step.name,
                 tool=call.tool,
@@ -481,10 +675,11 @@ class Interpreter:
                 f"agent {agent.name!r} attempted ungranted tool "
                 f"{call.tool!r} in step {step.name!r}"
             )
+        self._tool_gate()
         try:
             result = self._tools.execute(call.tool, call.args)
         except toolreg.ToolError as exc:
-            self._journal.emit(
+            self._active_journal().emit(
                 "tool_call",
                 step=step.name,
                 tool=call.tool,
@@ -493,7 +688,7 @@ class Interpreter:
                 error=str(exc),
             )
             raise _Retryable(f"tool {call.tool!r} failed: {exc}") from exc
-        self._journal.emit(
+        self._active_journal().emit(
             "tool_call",
             step=step.name,
             tool=call.tool,
@@ -505,32 +700,55 @@ class Interpreter:
     # -- budgets (SPEC.md §3.1, §6) -----------------------------------------
 
     def _budget_check(self, agent: nodes.AgentDecl, estimate: Usage) -> None:
-        spent = self._spent.setdefault(agent.name, {})
-        for cap in agent.budgets:
-            projected = spent.get(cap.unit, 0.0) + estimate.for_unit(cap.unit)
-            if projected > cap.amount + 1e-9:
-                raise RunAbort(
-                    f"budget exceeded: agent {agent.name!r} {cap.unit} "
-                    f"projected {round(projected, 6)} > cap {cap.amount}"
+        """Fail-closed pre-call check; the estimate is reserved until spent.
+
+        Under concurrent forks the reservation is what keeps parallel
+        branches sharing an agent from collectively overshooting a cap:
+        every check counts the in-flight sibling estimates too.
+        """
+        with self._budget_lock:
+            spent = self._spent.setdefault(agent.name, {})
+            reserved = self._reserved.setdefault(agent.name, {})
+            for cap in agent.budgets:
+                projected = (
+                    spent.get(cap.unit, 0.0)
+                    + reserved.get(cap.unit, 0.0)
+                    + estimate.for_unit(cap.unit)
                 )
+                if projected > cap.amount + 1e-9:
+                    raise RunAbort(
+                        f"budget exceeded: agent {agent.name!r} {cap.unit} "
+                        f"projected {round(projected, 6)} > cap {cap.amount}"
+                    )
+            for unit in ("tokens", "usd", "seconds"):
+                amount = estimate.for_unit(unit)
+                if amount:
+                    reserved[unit] = reserved.get(unit, 0.0) + amount
 
     def _budget_spend(
-        self, agent: nodes.AgentDecl, step_name: str, usage: Usage
-    ) -> None:
-        spent = self._spent.setdefault(agent.name, {})
+        self, agent: nodes.AgentDecl, usage: Usage, estimate: Usage
+    ) -> dict[str, float]:
+        """Record actual usage and release the reservation; returns totals."""
+        with self._budget_lock:
+            self._release_locked(agent, estimate)
+            spent = self._spent.setdefault(agent.name, {})
+            for unit in ("tokens", "usd", "seconds"):
+                amount = usage.for_unit(unit)
+                if amount:
+                    spent[unit] = spent.get(unit, 0.0) + amount
+            return dict(spent)
+
+    def _budget_release(self, agent: nodes.AgentDecl, estimate: Usage) -> None:
+        """Drop the reservation of an attempt that never spent (fail-closed)."""
+        with self._budget_lock:
+            self._release_locked(agent, estimate)
+
+    def _release_locked(self, agent: nodes.AgentDecl, estimate: Usage) -> None:
+        reserved = self._reserved.setdefault(agent.name, {})
         for unit in ("tokens", "usd", "seconds"):
-            amount = usage.for_unit(unit)
+            amount = estimate.for_unit(unit)
             if amount:
-                spent[unit] = spent.get(unit, 0.0) + amount
-        caps = {cap.unit: cap.amount for cap in agent.budgets}
-        self._journal.emit(
-            "budget",
-            step=step_name,
-            agent=agent.name,
-            usage=asdict(usage),
-            spent=dict(spent),
-            caps=caps,
-        )
+                reserved[unit] = reserved.get(unit, 0.0) - amount
 
     # -- validation (SPEC.md §3.6) --------------------------------------------
 
@@ -551,7 +769,7 @@ class Interpreter:
                     f"{type(response[spec.name]).__name__}"
                 )
         if errors:
-            self._journal.emit(
+            self._active_journal().emit(
                 "validation_failure",
                 step=step.name,
                 schema=schema.name,
@@ -563,7 +781,7 @@ class Interpreter:
         declared = {spec.name for spec in schema.fields}
         extras = sorted(set(response) - declared)
         if extras:
-            self._journal.emit(
+            self._active_journal().emit(
                 "validation_note",
                 step=step.name,
                 schema=schema.name,

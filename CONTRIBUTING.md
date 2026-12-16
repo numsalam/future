@@ -10,7 +10,7 @@ and a full audit journal. Contributions of every size are welcome.
 git clone https://github.com/numsalam/future.git
 cd future
 python -m future check examples/research.future   # verify it works
-python -m pytest tests/ -q                        # 269 tests, ~3s
+python -m pytest tests/ -q                        # 276 tests, ~3s
 ```
 
 Requirements: Python 3.10+ (pure standard library — no dependencies, no API

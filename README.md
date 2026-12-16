@@ -79,6 +79,7 @@ Built for the [Syntax Summit](https://syntax-summit.devpost.com/) hackathon (dea
 - [x] Interpreter (permissions, budgets, gates, retries, JSONL journal, exit codes)
 - [x] Mock backend + built-in tools + CLI (`check` / `run`)
 - [x] Real-backend seam: `model: openai` (env-configured, fail-closed, stdlib-only)
+- [x] Concurrent fork execution: `--concurrent-forks` (journal stays sequential-identical)
 - [x] Examples + [language reference](docs/LANGUAGE.md)
 - [ ] Demo video
 
@@ -124,7 +125,7 @@ Full construct-by-construct documentation: [docs/LANGUAGE.md](docs/LANGUAGE.md).
 Run the tests:
 
 ```
-python -m pytest tests/ -q        # 269 tests
+python -m pytest tests/ -q        # 276 tests
 ```
 
 Pure Python 3 standard library. No dependencies, no API keys required.

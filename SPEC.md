@@ -136,9 +136,17 @@ All branches run concurrently. The fork completes when all branches complete; th
 branch failure cancels siblings and fails the workflow (fail-closed). Branch outputs are
 addressable as `branchName.field`.
 
-v0.1 executes branches sequentially in declaration order (determinism first; true
-concurrency is a v0.2 concern). Branch `requires` and prompt references must target
-steps/branches declared **before the fork** (the fork is a barrier over them).
+Execution modes (v0.2): branches run **sequentially in declaration order by default**
+(determinism first); `--concurrent-forks` opts into concurrent execution, and the
+journal records the mode. A concurrent run keeps the sequential journal: each branch
+writes a private buffered journal flushed in declaration order at the fork barrier,
+tool side effects serialize in declaration order (a branch's tools wait for the
+previous branch's step to finish), and budget totals reconcile in declaration order —
+so for the same seed a successful concurrent run journals exactly what the sequential
+run journals. A failing branch cancels siblings at their next seam (attempt start,
+after the model call, before backoff sleep, or before tool execution); no sibling
+tool runs after a failure is detected. Branch `requires` and prompt references must
+target steps/branches declared **before the fork** (the fork is a barrier over them).
 
 ### 3.5 `gate` — human approval
 
@@ -198,12 +206,17 @@ never re-interpolated (injection-safe by construction).
   names a later step is deferred until its requirements complete (the checker rejects
   cycles, so the schedule always advances). Gates and forks are barriers over the items
   declared before them. Output declarations evaluate after all other items; the last
-  output is the workflow result. Fork branches run sequentially in v0.1 (§3.4).
-- **Journal**: one JSONL file per run. Every event (run start, prompt issued, model
-  response, tool call with grant check result, budget tick, gate decision, abort cause,
-  run end) is a journaled record with a monotonic sequence number and UTC timestamp.
+  output is the workflow result. Fork branches run sequentially by default;
+  `--concurrent-forks` opts into concurrent execution (§3.4).
+- **Journal**: one JSONL file per run. Every event (run start — including the gate and
+  fork execution modes —, prompt issued, model response, tool call with grant check
+  result, budget tick, gate decision, abort cause, run end) is a journaled record with
+  a monotonic sequence number and UTC timestamp.
 - **Budgets**: token and cost accounting is updated before and after every model call
-  and tool call; the check is fail-closed (estimate high, never low). In mock mode the
+  and tool call; the check is fail-closed (estimate high, never low). Under concurrent
+  forks the pre-call estimate is reserved until the call reconciles, so every check
+  counts in-flight sibling estimates — parallel branches sharing an agent cannot
+  collectively overshoot a cap. In mock mode the
   estimate is exact (the mock is deterministic), and per-call durations are seeded
   values — `seconds` budgets stay reproducible. Real backends report a conservative
   worst-case estimate (character-based prompt tokens plus framing and tool-definition

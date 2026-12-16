@@ -125,6 +125,7 @@ def _run(args: argparse.Namespace, program: nodes.Program) -> int:
         run_dir=args.run_dir,
         gate_approver=approver,
         gate_mode=gate_mode,
+        concurrent_forks=args.concurrent_forks,
     )
     runner = interp.Interpreter(
         program,
@@ -258,6 +259,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--yes",
         action="store_true",
         help="auto-approve gates (recorded in the journal)",
+    )
+    p_run.add_argument(
+        "--concurrent-forks",
+        action="store_true",
+        help="run fork branches concurrently (recorded in the journal; "
+        "the journal itself stays in declaration order)",
     )
     p_run.add_argument(
         "--input",

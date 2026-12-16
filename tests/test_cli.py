@@ -159,6 +159,34 @@ class TestRun:
         assert journal_dir.is_dir()
         assert list(journal_dir.glob("W-42-*.jsonl"))
 
+    def test_concurrent_forks_flag(self, tmp_path):
+        forked = tmp_path / "forked.future"
+        forked.write_text(
+            'agent A { model: mock } workflow W { '
+            "fork { "
+            'branch one { agent: A, prompt: "p1", yields: a (string) } '
+            'branch two { agent: A, prompt: "p2", yields: b (string) } } '
+            "output: one.a }",
+            encoding="utf-8",
+        )
+        journal = tmp_path / "j.jsonl"
+        proc = cli(
+            "run", str(forked), "--concurrent-forks", "--journal", str(journal)
+        )
+        assert proc.returncode == 0, proc.stderr
+        records = [
+            json.loads(line)
+            for line in journal.read_text(encoding="utf-8").strip().splitlines()
+        ]
+        assert records[0]["kind"] == "run_start"
+        assert records[0]["forks"] == "concurrent"
+        assert records[-1]["kind"] == "run_end"
+        assert records[-1]["status"] == "ok"
+        prompts = [r["step"] for r in records if r["kind"] == "prompt"]
+        assert prompts == ["one", "two"]  # declaration order in the journal
+        seqs = [r["seq"] for r in records]
+        assert seqs == list(range(1, len(seqs) + 1))
+
 
 class TestBuildBackends:
     def test_mock_only_program_wires_mock(self):

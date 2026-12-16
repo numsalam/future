@@ -22,6 +22,7 @@ python -m future run  FILE.future [flags]   # execute one workflow
 | `--seed N` | mock backend seed (default 42); identical seed + inputs = identical run |
 | `--input NAME=VALUE` | workflow input, repeatable; lists/maps take JSON |
 | `--yes` | auto-approve gates (recorded in the journal) |
+| `--concurrent-forks` | run fork branches concurrently (journal order stays deterministic) |
 | `--journal PATH` | audit journal path (default `journal/<wf>-<seed>-<ts>.jsonl`) |
 | `--run-dir DIR` | sandbox directory for `fs.*` tools (default `.`) |
 
@@ -228,8 +229,14 @@ A branch is a step with a name. The fork completes when all branches
 complete; the first branch failure cancels the remaining siblings and fails
 the workflow (fail-closed). Branch `requires` and prompt references must target
 steps/branches declared **before the fork** — the fork is a barrier over them.
-v0.1 executes branches sequentially in declaration order (determinism first);
-true concurrency is planned for v0.2.
+
+Branches run sequentially in declaration order by default (determinism
+first). `--concurrent-forks` opts into concurrent execution: model calls run
+in parallel while the journal stays identical to a sequential run — branch
+events buffer and flush in declaration order at the fork barrier, tool side
+effects serialize in declaration order, and budget totals reconcile in
+declaration order. A failing branch cancels siblings at their next seam;
+no sibling tool runs after a failure is detected.
 
 ---
 
@@ -335,7 +342,10 @@ future: error: line 12, col 9: prompt of step 'publish' references 'fetch'
   `requires`; gates and forks are barriers over everything declared before
   them; outputs evaluate last (last output wins).
 - **Budgets**: usage is estimated before every model call (fail-closed —
-  the estimate never undershoots) and recorded after it. In mock mode the
+  the estimate never undershoots) and recorded after it. Under
+  `--concurrent-forks` the estimate is reserved until the call reconciles,
+  so every check counts in-flight sibling estimates — parallel branches
+  sharing an agent cannot collectively overshoot a cap. In mock mode the
   estimate is exact; real backends report a conservative worst case
   (character-based prompt tokens plus framing and tool-definition
   allowances, a fixed response allowance, the full HTTP timeout as
@@ -358,7 +368,7 @@ future: error: line 12, col 9: prompt of step 'publish' references 'fetch'
 
 | Kind | Recorded when |
 |---|---|
-| `run_start` | workflow starts (inputs, seed, gate mode) |
+| `run_start` | workflow starts (inputs, seed, gate mode, fork mode) |
 | `prompt` | a prompt is issued (step, agent, interpolated text) |
 | `model_response` | the model answers (response + usage) |
 | `tool_call` | a tool call, with `granted` true/false and result or error |

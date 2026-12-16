@@ -35,6 +35,22 @@ class ScriptedBackend:
         return self.turns[index]
 
 
+class ByAgentBackend:
+    """Canned turns keyed by agent name; one estimate for every agent."""
+
+    def __init__(self, turns, estimate=None):
+        self.turns = turns
+        self.estimate = estimate or ZERO
+        self.calls = []
+
+    def estimate_usage(self, *args):
+        return self.estimate
+
+    def respond(self, agent_name, *args):
+        self.calls.append(agent_name)
+        return self.turns[agent_name]
+
+
 def run_source(source, backend, inputs=None, **cfg):
     program = parse(source)
     checker.require_clean(program)
@@ -437,6 +453,196 @@ class TestForks:
         assert cancelled["fork_branches"] == ["good"]
         prompts = [e["step"] for e in journal.events if e["kind"] == "prompt"]
         assert "good" not in prompts
+
+
+class TestConcurrentForks:
+    """Opt-in concurrent branches: same journal, fail-closed cancellation."""
+
+    TOOLED = (
+        "agent A { model: mock, grants: fs.write mutate, fs.list, "
+        "budget: 1000 tokens } workflow W { "
+        'step pre { agent: A, prompt: "prepare the context", '
+        "yields: p (string) } "
+        "fork { "
+        'branch one { agent: A, prompt: "write the draft and save it", '
+        "yields: a (string) } "
+        'branch two { agent: A, prompt: "list the files", yields: b (list) } '
+        'branch three { agent: A, prompt: "summarize the findings", '
+        "yields: c (string) } } "
+        'step post { agent: A, requires: two, prompt: "Use {two.b}", '
+        "yields: d (string) } output: post.d }"
+    )
+
+    @staticmethod
+    def _normalized(journal):
+        """Events without volatile fields; run_start's fork mode is metadata."""
+        out = []
+        for event in journal.events:
+            record = {
+                key: value
+                for key, value in event.items()
+                if key not in ("ts", "seq")
+            }
+            if record["kind"] == "run_start":
+                record.pop("forks")
+            out.append(record)
+        return out
+
+    def test_concurrent_journal_matches_sequential(self, tmp_path):
+        (tmp_path / "seq").mkdir()
+        (tmp_path / "con").mkdir()
+        result_seq, journal_seq = run_source(
+            self.TOOLED, MockBackend(42), run_dir=str(tmp_path / "seq")
+        )
+        result_con, journal_con = run_source(
+            self.TOOLED,
+            MockBackend(42),
+            run_dir=str(tmp_path / "con"),
+            concurrent_forks=True,
+        )
+        assert result_seq == result_con
+        assert self._normalized(journal_seq) == self._normalized(journal_con)
+        # the turnstile: branch two lists the directory branch one wrote to
+        listing = next(
+            e for e in journal_con.events
+            if e["kind"] == "tool_call" and e["tool"] == "fs.list"
+        )
+        assert listing["result"] == ["report.md"]
+        # seq stays monotonic even though branches interleaved in real time
+        seq_numbers = [event["seq"] for event in journal_con.events]
+        assert seq_numbers == list(range(1, len(seq_numbers) + 1))
+
+    def test_run_start_records_fork_mode(self):
+        source = (
+            "agent A { model: mock } workflow W { fork { "
+            'branch one { agent: A, prompt: "p", yields: a (string) } } '
+            "output: one.a }"
+        )
+        _result, journal = run_source(source, MockBackend(42))
+        assert journal.events[0]["forks"] == "sequential"
+        _result, journal = run_source(
+            source, MockBackend(42), concurrent_forks=True
+        )
+        assert journal.events[0]["forks"] == "concurrent"
+
+    def test_budget_abort_cancels_sibling_before_its_tools(self, tmp_path):
+        source = (
+            "agent A { model: mock, budget: 5 tokens } "
+            "agent B { model: mock, grants: fs.write mutate } workflow W { "
+            "fork { "
+            'branch bad { agent: A, prompt: "p", yields: x (string) } '
+            'branch slow { agent: B, prompt: "q", yields: y (string) } } }'
+        )
+        estimate = Usage(
+            prompt_tokens=30, response_tokens=0, usd=0.0, seconds=0.0
+        )
+        turn_b = ModelTurn(
+            tool_calls=(
+                ToolCall(
+                    tool="fs.write",
+                    args={"path": "leak.txt", "content": "x"},
+                ),
+            ),
+            response="ok",
+            usage=ZERO,
+        )
+        backend = ByAgentBackend(
+            {"A": ModelTurn((), "never", ZERO), "B": turn_b}, estimate
+        )
+        journal = interp.Journal()
+        runner = interp.Interpreter(
+            parse(source),
+            backend,
+            journal,
+            interp.RunConfig(
+                run_dir=str(tmp_path), concurrent_forks=True
+            ),
+        )
+        # bad aborts at its budget check; slow's tool turnstile waits for
+        # bad's thread to finish, so the sibling never executes its tool
+        with pytest.raises(interp.RunAbort, match="budget exceeded"):
+            runner.run(None, {})
+        cancelled = next(
+            e for e in journal.events if e["kind"] == "fork_cancelled"
+        )
+        assert cancelled["fork_branches"] == ["slow"]
+        slow_calls = [
+            e for e in journal.events
+            if e["kind"] == "tool_call" and e["step"] == "slow"
+        ]
+        assert slow_calls == []
+        assert not (tmp_path / "leak.txt").exists()
+
+    def test_concurrent_budget_fits_exactly(self):
+        source = (
+            "agent A { model: mock, budget: 60 tokens } workflow W { "
+            "fork { "
+            'branch one { agent: A, prompt: "first", yields: a (string) } '
+            'branch two { agent: A, prompt: "second", yields: b (string) } } '
+            "output: one.a }"
+        )
+        estimate = Usage(
+            prompt_tokens=30, response_tokens=0, usd=0.0, seconds=0.0
+        )
+        backend = ScriptedBackend(
+            [ModelTurn((), "ok", estimate)], estimate=estimate
+        )
+        result, journal = run_source(source, backend, concurrent_forks=True)
+        assert result == "ok"  # reservations released; no spurious abort
+        budgets = [e for e in journal.events if e["kind"] == "budget"]
+        assert len(budgets) == 2
+        # barrier reconciliation: totals read in declaration order
+        assert budgets[0]["spent"]["tokens"] == 30.0
+        assert budgets[1]["spent"]["tokens"] == 60.0
+
+    def test_budget_check_counts_inflight_reservations(self):
+        source = "agent A { model: mock, budget: 50 tokens } workflow W { }"
+        runner = interp.Interpreter(
+            parse(source),
+            MockBackend(42),
+            interp.Journal(),
+            interp.RunConfig(),
+        )
+        agent = runner._agents["A"]
+        estimate = Usage(
+            prompt_tokens=30, response_tokens=0, usd=0.0, seconds=0.0
+        )
+        runner._budget_check(agent, estimate)  # an in-flight sibling reserves
+        with pytest.raises(interp.RunAbort, match="projected 60.0 > cap 50"):
+            runner._budget_check(agent, estimate)
+
+    def test_retry_recovers_inside_concurrent_branch(self):
+        source = (
+            "agent X { model: mock } agent Y { model: mock } workflow W { "
+            "fork { "
+            'branch flaky { agent: X, prompt: "p", yields: a (string), '
+            "retry: 1 } "
+            'branch steady { agent: Y, prompt: "q", yields: b (string) } } '
+            "output: flaky.a }"
+        )
+
+        class FlakyBackend:
+            """Agent X fails once with a retryable error, then recovers."""
+
+            def __init__(self):
+                self.failed = False
+
+            def estimate_usage(self, *args):
+                return ZERO
+
+            def respond(self, agent_name, *args):
+                if agent_name == "X" and not self.failed:
+                    self.failed = True
+                    raise BackendError("HTTP 503: flaky", retryable=True)
+                return ModelTurn((), f"from {agent_name}", ZERO)
+
+        result, journal = run_source(
+            source, FlakyBackend(), concurrent_forks=True
+        )
+        assert result == "from X"
+        retries = [e for e in journal.events if e["kind"] == "retry"]
+        assert len(retries) == 1
+        assert retries[0]["step"] == "flaky"
 
 
 class TestScheduler:
