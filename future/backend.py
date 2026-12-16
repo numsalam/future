@@ -1,11 +1,12 @@
-"""Deterministic seeded mock model backend (SPEC.md §1, §6).
+"""Backend seam: shared types, errors, and the seeded mock (SPEC.md §1, §6).
 
 The mock derives every response from a PRNG seeded by (seed, agent name,
 prompt hash), so identical inputs produce identical runs — no API keys,
 no network, full reproducibility. It also proposes tool calls
 (prompt-triggered, granted-only); the runtime enforces grants before
 execution. Backends are untrusted seams: real transports are opt-in,
-never the default.
+never the default. KNOWN_MODELS is the closed set of model names a
+program may declare; the static checker rejects anything else.
 """
 
 from __future__ import annotations
@@ -54,6 +55,25 @@ class ModelTurn:
     tool_calls: tuple[ToolCall, ...]
     response: object
     usage: Usage
+
+
+KNOWN_MODELS = ("mock", "openai")
+
+
+class BackendError(Exception):
+    """A backend transport or response failure.
+
+    Retryable errors honor the step's retry policy; hard errors fail the
+    step immediately. Messages must never contain credentials.
+    """
+
+    def __init__(self, message: str, retryable: bool) -> None:
+        super().__init__(message)
+        self.retryable = retryable
+
+
+class BackendConfigError(Exception):
+    """The backend is misconfigured (missing key, bad URL) — exit 2."""
 
 
 class Backend(Protocol):

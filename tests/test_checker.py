@@ -74,6 +74,14 @@ class TestAgentChecks:
             "agent A { model: mock grants: web.delete }"
         )
 
+    def test_unknown_model(self):
+        found = messages('agent A { model: "gpt-4o" }')
+        assert any("unknown model 'gpt-4o'" in m for m in found)
+        assert any("known models: mock, openai" in m for m in found)
+
+    def test_openai_model_is_accepted(self):
+        assert diags("agent A { model: openai }") == []
+
     def test_mutate_grant_on_read_tool(self):
         found = messages("agent A { model: mock grants: web.search mutate }")
         assert any("grants 'mutate' on 'web.search', a read-class tool" in m for m in found)

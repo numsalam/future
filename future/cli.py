@@ -1,8 +1,9 @@
 """Command-line interface: `python -m future check|run FILE` (README).
 
-Exit codes per SPEC.md §6: 0 success, 1 workflow failure, 2 static or
-validation error, 3 budget/timeout abort, 4 gate denial. Gates default
-to DENY in non-interactive runs — approval must be explicit (--yes).
+Exit codes per SPEC.md §6: 0 success, 1 workflow failure, 2 static,
+validation, or backend configuration error, 3 budget/timeout abort,
+4 gate denial. Gates default to DENY in non-interactive runs —
+approval must be explicit (--yes).
 """
 
 from __future__ import annotations
@@ -14,7 +15,13 @@ import sys
 import time
 
 from future import checker, interp, lexer, nodes, parser
-from future.backend import MockBackend
+from future.backend import (
+    KNOWN_MODELS,
+    Backend,
+    BackendConfigError,
+    MockBackend,
+)
+from future.openai_backend import OpenAIBackend
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -51,6 +58,29 @@ def _report_check_ok(program: nodes.Program) -> int:
     return 0
 
 
+def _build_backends(program: nodes.Program, seed: int) -> dict[str, Backend]:
+    """Wire one backend per model name the program's agents declare."""
+    models = sorted(
+        {
+            decl.model.name
+            for decl in program.declarations
+            if isinstance(decl, nodes.AgentDecl)
+        }
+    )
+    backends: dict[str, Backend] = {}
+    for name in models:
+        if name == "mock":
+            backends[name] = MockBackend(seed=seed)
+        elif name == "openai":
+            backends[name] = OpenAIBackend.from_env()
+        else:
+            raise BackendConfigError(
+                f"no backend for model {name!r} "
+                f"(known models: {', '.join(KNOWN_MODELS)})"
+            )
+    return backends
+
+
 def _run(args: argparse.Namespace, program: nodes.Program) -> int:
     workflows = [
         d for d in program.declarations if isinstance(d, nodes.WorkflowDecl)
@@ -66,6 +96,11 @@ def _run(args: argparse.Namespace, program: nodes.Program) -> int:
         wf = workflows[0]
     else:
         print("future: multiple workflows; use --workflow NAME", file=sys.stderr)
+        return 2
+    try:
+        backends = _build_backends(program, args.seed)
+    except BackendConfigError as exc:
+        print(f"future: {exc}", file=sys.stderr)
         return 2
     try:
         inputs = _collect_inputs(wf, args.input)
@@ -91,8 +126,13 @@ def _run(args: argparse.Namespace, program: nodes.Program) -> int:
         gate_approver=approver,
         gate_mode=gate_mode,
     )
-    runner = interp.Interpreter(program, MockBackend(seed=args.seed), journal,
-                                config)
+    runner = interp.Interpreter(
+        program,
+        backends.get("mock", MockBackend(seed=args.seed)),
+        journal,
+        config,
+        backends=backends,
+    )
     try:
         result = runner.run(wf.name, inputs)
     except interp.ValidationError as exc:
@@ -196,7 +236,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     )
     p_check.add_argument("file", help="path to a .future source file")
     p_run = sub.add_parser(
-        "run", help="execute a workflow (deterministic mock backend)"
+        "run",
+        help="execute a workflow (mock backend; agents may opt into a "
+        "real one via model: openai)",
     )
     p_run.add_argument("file", help="path to a .future source file")
     p_run.add_argument(

@@ -16,7 +16,7 @@ from typing import Callable
 
 from future import nodes
 from future import tools as toolreg
-from future.backend import Backend, Usage
+from future.backend import Backend, BackendError, Usage
 from future.strings import scan_interpolations
 
 
@@ -143,6 +143,7 @@ class Interpreter:
         backend: Backend,
         journal: Journal,
         config: RunConfig,
+        backends: dict[str, Backend] | None = None,
     ) -> None:
         self._agents: dict[str, nodes.AgentDecl] = {}
         self._schemas: dict[str, nodes.SchemaDecl] = {}
@@ -155,12 +156,25 @@ class Interpreter:
             else:
                 self._workflows[decl.name] = decl
         self._backend = backend
+        self._backends: dict[str, Backend] = backends or {}
         self._journal = journal
         self._cfg = config
         self._tools = toolreg.MockTools(config.run_dir)
         self._context: dict[str, object] = {}
         self._spent: dict[str, dict[str, float]] = {}
         self._positions: dict[str, int] = {}
+
+    def _backend_for(self, agent: nodes.AgentDecl) -> Backend:
+        """Pick the backend wired for the agent's model (fail closed)."""
+        if self._backends:
+            backend = self._backends.get(agent.model.name)
+            if backend is None:
+                raise WorkflowFailure(
+                    f"no backend wired for model {agent.model.name!r} "
+                    f"(agent {agent.name!r})"
+                )
+            return backend
+        return self._backend
 
     # ------------------------------------------------------------------
     # entry point
@@ -359,18 +373,42 @@ class Interpreter:
                 )
                 break
             except _Retryable as exc:
-                if attempt >= max_attempts:
-                    raise WorkflowFailure(
-                        f"step {step.name!r} failed after {attempt} "
-                        f"attempt(s): {exc}"
-                    ) from exc
-                delay = self._backoff_delay(retry.backoff, attempt)
+                self._retry_or_fail(step, retry, attempt, max_attempts, exc)
+            except BackendError as exc:
                 self._journal.emit(
-                    "retry", step=step.name, attempt=attempt, delay_seconds=delay
+                    "backend_error",
+                    step=step.name,
+                    attempt=attempt,
+                    error=str(exc),
+                    retryable=exc.retryable,
                 )
-                time.sleep(delay)
+                if not exc.retryable:
+                    raise WorkflowFailure(
+                        f"step {step.name!r} failed: {exc}"
+                    ) from exc
+                self._retry_or_fail(step, retry, attempt, max_attempts, exc)
         if step.yields is not None:
             self._store_yield(step, response)
+
+    def _retry_or_fail(
+        self,
+        step: nodes.StepDecl,
+        retry: nodes.RetrySpec,
+        attempt: int,
+        max_attempts: int,
+        exc: Exception,
+    ) -> None:
+        """Retry with backoff, or convert the failure into WorkflowFailure."""
+        if attempt >= max_attempts:
+            raise WorkflowFailure(
+                f"step {step.name!r} failed after {attempt} "
+                f"attempt(s): {exc}"
+            ) from exc
+        delay = self._backoff_delay(retry.backoff, attempt)
+        self._journal.emit(
+            "retry", step=step.name, attempt=attempt, delay_seconds=delay
+        )
+        time.sleep(delay)
 
     def _attempt(
         self,
@@ -384,11 +422,12 @@ class Interpreter:
         timeout_seconds: float | None,
     ) -> object:
         yields_type = step.yields.type_name if step.yields is not None else None
-        estimate = self._backend.estimate_usage(
+        backend = self._backend_for(agent)
+        estimate = backend.estimate_usage(
             agent.name, agent.system, prompt, yields_type, schema, granted
         )
         self._budget_check(agent, estimate)
-        turn = self._backend.respond(
+        turn = backend.respond(
             agent.name, agent.system, prompt, yields_type, schema, granted
         )
         self._journal.emit(

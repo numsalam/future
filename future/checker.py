@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from future import backend
 from future import nodes
 from future import tools as toolreg
 from future.strings import scan_interpolations
@@ -105,6 +106,13 @@ class _Checker:
     # -- agents (SPEC §9 checks 2, 3, 8) --------------------------------------
 
     def _check_agent(self, agent: nodes.AgentDecl) -> None:
+        if agent.model.name not in backend.KNOWN_MODELS:
+            self._err(
+                f"agent {agent.name!r} has unknown model {agent.model.name!r} "
+                f"(known models: {', '.join(backend.KNOWN_MODELS)})",
+                agent.line,
+                agent.col,
+            )
         for grant in agent.grants:
             spec = toolreg.spec_for(grant.tool)
             if spec is None:

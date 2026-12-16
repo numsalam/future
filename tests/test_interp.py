@@ -8,7 +8,7 @@ import time
 import pytest
 
 from future import checker, interp
-from future.backend import ModelTurn, ToolCall, Usage
+from future.backend import BackendError, ModelTurn, ToolCall, Usage
 from future.backend import MockBackend
 from future.parser import parse
 
@@ -485,3 +485,101 @@ class TestJournal:
         turn = ModelTurn((), {"confidence": 0.5}, ZERO)
         with pytest.raises(interp.WorkflowFailure, match="cannot resolve"):
             run_source(source, ScriptedBackend([turn]))
+
+
+class FailingBackend:
+    """Backend whose respond() always raises the configured error."""
+
+    def __init__(self, error):
+        self.error = error
+        self.calls = 0
+
+    def estimate_usage(self, *args):
+        return ZERO
+
+    def respond(self, *args):
+        self.calls += 1
+        raise self.error
+
+
+class TestBackendSelection:
+    SOURCE = (
+        "agent A { model: mock } workflow W { "
+        'step s { agent: A, prompt: "p", yields: x (string) } '
+        "output: s.x }"
+    )
+
+    def test_backends_map_selects_by_model(self):
+        turn = ModelTurn((), "from-map", ZERO)
+        scripted = ScriptedBackend([turn])
+        program = parse(self.SOURCE)
+        checker.require_clean(program)
+        journal = interp.Journal()
+        runner = interp.Interpreter(
+            program, MockBackend(), journal, interp.RunConfig(),
+            backends={"mock": scripted},
+        )
+        assert runner.run(None, {}) == "from-map"
+        assert scripted.calls == 1
+
+    def test_single_backend_still_works_without_map(self):
+        # backward compatibility: no map means one backend for every agent
+        turn = ModelTurn((), "legacy", ZERO)
+        result, _ = run_source(self.SOURCE, ScriptedBackend([turn]))
+        assert result == "legacy"
+
+    def test_missing_wiring_fails_closed(self):
+        program = parse(self.SOURCE)
+        checker.require_clean(program)
+        journal = interp.Journal()
+        runner = interp.Interpreter(
+            program, MockBackend(), journal, interp.RunConfig(),
+            backends={"openai": MockBackend()},
+        )
+        with pytest.raises(interp.WorkflowFailure, match="no backend wired"):
+            runner.run(None, {})
+
+
+class TestBackendErrors:
+    SOURCE = (
+        "agent A { model: mock } workflow W { "
+        'step s { agent: A, prompt: "p", yields: x (string), retry: 1 } '
+        "output: s.x }"
+    )
+
+    def test_retryable_error_retries_then_fails(self):
+        backend = FailingBackend(
+            BackendError("HTTP 500: boom", retryable=True)
+        )
+        program = parse(self.SOURCE)
+        checker.require_clean(program)
+        journal = interp.Journal()
+        runner = interp.Interpreter(
+            program, backend, journal, interp.RunConfig()
+        )
+        with pytest.raises(interp.WorkflowFailure, match="failed after 2"):
+            runner.run(None, {})
+        assert backend.calls == 2
+        events = kinds(journal)
+        assert events.count("backend_error") == 2
+        assert events.count("retry") == 1
+        first_error = journal.events[
+            events.index("backend_error")
+        ]
+        assert first_error["error"] == "HTTP 500: boom"
+        assert first_error["retryable"] is True
+
+    def test_hard_error_fails_immediately(self):
+        backend = FailingBackend(
+            BackendError("HTTP 401: bad key", retryable=False)
+        )
+        program = parse(self.SOURCE)
+        checker.require_clean(program)
+        journal = interp.Journal()
+        runner = interp.Interpreter(
+            program, backend, journal, interp.RunConfig()
+        )
+        with pytest.raises(interp.WorkflowFailure, match="HTTP 401"):
+            runner.run(None, {})
+        assert backend.calls == 1  # retry: 1 allows two; hard stops at one
+        assert "retry" not in kinds(journal)

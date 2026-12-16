@@ -78,6 +78,7 @@ Built for the [Syntax Summit](https://syntax-summit.devpost.com/) hackathon (dea
 - [x] Static checker (SPEC §9: grants, cycles, references, domains — all diagnostics at once)
 - [x] Interpreter (permissions, budgets, gates, retries, JSONL journal, exit codes)
 - [x] Mock backend + built-in tools + CLI (`check` / `run`)
+- [x] Real-backend seam: `model: openai` (env-configured, fail-closed, stdlib-only)
 - [x] Examples + [language reference](docs/LANGUAGE.md)
 - [ ] Demo video
 
@@ -91,9 +92,13 @@ python -m future run examples/research.future --seed 42 \
     --input query="quantum computing" --journal run.jsonl
 ```
 
-Exit codes: `0` success, `1` workflow failure, `2` static/validation error,
-`3` budget/timeout abort, `4` gate denial. Every run writes a JSONL audit journal
-(default `journal/<workflow>-<seed>-<timestamp>.jsonl`).
+Exit codes: `0` success, `1` workflow failure, `2` static/validation/backend
+configuration error, `3` budget/timeout abort, `4` gate denial. Every run
+writes a JSONL audit journal (default `journal/<workflow>-<seed>-<timestamp>.jsonl`).
+
+Real backends are opt-in per agent: `model: openai` routes that agent's steps to
+the OpenAI chat-completions adapter, configured via `FUTURE_API_KEY` and friends
+(see [docs/LANGUAGE.md](docs/LANGUAGE.md)). Mock-only programs never touch them.
 
 ## Examples
 
@@ -119,7 +124,7 @@ Full construct-by-construct documentation: [docs/LANGUAGE.md](docs/LANGUAGE.md).
 Run the tests:
 
 ```
-python -m pytest tests/ -q        # 197 tests
+python -m pytest tests/ -q        # 246 tests
 ```
 
 Pure Python 3 standard library. No dependencies, no API keys required.

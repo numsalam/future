@@ -53,7 +53,7 @@ agentField :=
     | "budget"   ":" budgetList
     | "retries"  ":" NUMBER
 
-modelRef   := IDENT | STRING          # IDENT for built-in (mock), STRING for real backends
+modelRef   := IDENT | STRING          # bare or quoted; the checker rejects unknown names
 grantList  := grant ("," grant)*
 grant      := qualifiedName grantScope?
 grantScope := "read" | "mutate"        # default: read
@@ -205,16 +205,26 @@ never re-interpolated (injection-safe by construction).
 - **Budgets**: token and cost accounting is updated before and after every model call
   and tool call; the check is fail-closed (estimate high, never low). In mock mode the
   estimate is exact (the mock is deterministic), and per-call durations are seeded
-  values — `seconds` budgets stay reproducible.
+  values — `seconds` budgets stay reproducible. Real backends report a conservative
+  worst-case estimate (character-based prompt tokens plus framing and tool-definition
+  allowances, a fixed response allowance, the full HTTP timeout as elapsed time).
 - **Grant enforcement**: the runtime re-verifies every tool call against the agent's
   grants (tool and scope) before execution; an ungranted call fails the workflow and is
   journaled. The backend is an untrusted seam — enforcement never trusts it.
+- **Real backends**: `model: openai` routes an agent's steps to the OpenAI
+  chat-completions adapter, configured via environment variables (FUTURE_API_KEY
+  required, FUTURE_MODEL, FUTURE_BASE_URL, FUTURE_USD_PER_MTOK, FUTURE_HTTP_TIMEOUT);
+  a missing key is a configuration error (exit 2) before any network activity.
+  Transport failures are retryable (429/5xx/connection/malformed response) or hard
+  (other 4xx); retryable ones honor the step's retry policy, hard ones fail the step
+  immediately, and every failure is journaled (`backend_error`). The API key appears
+  only in the Authorization header — never in journals or error messages.
 - **Inputs**: missing, undeclared, or type-mismatched inputs are validation errors
   (exit 2) — deny-by-default applies to inputs too.
 - **Determinism**: the mock backend derives responses from a seeded PRNG keyed by
   (seed, agent name, prompt hash) — identical inputs produce identical runs.
 - **Exit codes**: 0 = success, 1 = workflow failure, 2 = static (parse/validation)
-  error, 3 = budget/timeout abort, 4 = gate denial.
+  or backend configuration error, 3 = budget/timeout abort, 4 = gate denial.
 
 ## 7. Tool registry (built-ins, mock-backed)
 
@@ -226,7 +236,8 @@ never re-interpolated (injection-safe by construction).
 | `fs.write` | mutate | sandboxed to run directory |
 | `http.post` | mutate | mock transport in mock mode |
 
-Real transports are opt-in seams (`FUTURE_BACKEND=...`), never the default.
+Real transports are opt-in seams (`model: openai`, configured via `FUTURE_*`
+environment variables), never the default.
 
 ## 8. Reserved keywords
 
@@ -255,3 +266,4 @@ names are contextual (recognized positionally, not reserved).
    gates, inputs — one namespace per scope)
 8. Budget/timeout/retry values out of domain (negative, non-integer where required,
    non-positive timeout)
+9. Unknown model name in an agent (known models: `mock`, `openai`)

@@ -111,9 +111,24 @@ never happens (exit 3, journaled abort).
 
 ### `model`
 
-`mock` is the deterministic seeded backend: no API keys, no network, fully
-reproducible. Real backends are opt-in seams (v0.2); the runtime never trusts
-the backend — grants and budgets are enforced outside it.
+`model` selects the backend an agent's steps run on. Known models:
+`mock` (the deterministic seeded backend — no API keys, no network, fully
+reproducible) and `openai` (the OpenAI chat-completions adapter). The
+static checker rejects any other name. The runtime never trusts the
+backend — grants and budgets are enforced outside it.
+
+`openai` is configured by environment variables, never by the program:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `FUTURE_API_KEY` | required | API key; unset or empty → exit 2 (fail closed) |
+| `FUTURE_MODEL` | `gpt-4o-mini` | provider model name |
+| `FUTURE_BASE_URL` | `https://api.openai.com/v1` | API base URL |
+| `FUTURE_USD_PER_MTOK` | `2.0` | conservative USD per million tokens |
+| `FUTURE_HTTP_TIMEOUT` | `60` | per-request timeout, seconds |
+
+A program whose agents are all `model: mock` never touches these
+variables — real backends are strictly opt-in.
 
 ---
 
@@ -303,6 +318,7 @@ intentionally absent from v0.1 — conditions compare, they do not compute.
 6. Dependency cycles
 7. Duplicate declaration names (one namespace per scope)
 8. Budget/timeout/retry values out of domain (negative, non-positive timeout)
+9. Unknown model name in an agent (known models: `mock`, `openai`)
 
 Diagnostics carry line/column positions:
 
@@ -320,9 +336,17 @@ future: error: line 12, col 9: prompt of step 'publish' references 'fetch'
   them; outputs evaluate last (last output wins).
 - **Budgets**: usage is estimated before every model call (fail-closed —
   the estimate never undershoots) and recorded after it. In mock mode the
-  estimate is exact.
+  estimate is exact; real backends report a conservative worst case
+  (character-based prompt tokens plus framing and tool-definition
+  allowances, a fixed response allowance, the full HTTP timeout as
+  elapsed time).
 - **Grants**: every tool call is re-verified against the agent's grants
   (tool **and** scope) before execution. The backend is an untrusted seam.
+- **Backends**: transport failures are retryable (429, 5xx, connection
+  errors, malformed responses) or hard (other 4xx). Retryable errors honor
+  the step's retry policy; hard errors fail the step immediately. Every
+  backend failure is journaled as `backend_error` before any retry, and
+  the API key never appears in journals or error messages.
 - **Determinism**: the mock backend keys a PRNG on
   `(seed, agent name, prompt hash)` — identical inputs produce identical
   journals, byte for byte.
@@ -342,6 +366,7 @@ future: error: line 12, col 9: prompt of step 'publish' references 'fetch'
 | `validation_failure` | a yields/schema violation (retryable) |
 | `validation_note` | extra schema fields in an otherwise valid response |
 | `retry` | an attempt failed; backoff delay before the next |
+| `backend_error` | a backend transport/response failure (retryable or hard) |
 | `gate` | gate skipped / approved / denied, with the mode |
 | `fork_cancelled` | a sibling branch failed; remaining branches cancelled |
 | `abort` | fail-closed abort with cause and exit code |

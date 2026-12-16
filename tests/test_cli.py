@@ -8,14 +8,22 @@ import subprocess
 import sys
 from pathlib import Path
 
+from future import cli as cli_module
+from future.backend import MockBackend
+from future.openai_backend import OpenAIBackend
+from future.parser import parse
+from test_openai_backend import FakeProvider, completion
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = PROJECT_ROOT / "examples" / "research.future"
 
 
-def cli(*argv, cwd=PROJECT_ROOT):
+def cli(*argv, cwd=PROJECT_ROOT, env_extra=None):
     """Run the CLI as a real subprocess; stdin is never a tty."""
     env = dict(os.environ)
     env["PYTHONPATH"] = str(PROJECT_ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+    if env_extra:
+        env.update(env_extra)
     return subprocess.run(
         [sys.executable, "-m", "future", *argv],
         capture_output=True,
@@ -150,3 +158,110 @@ class TestRun:
         journal_dir = tmp_path / "journal"
         assert journal_dir.is_dir()
         assert list(journal_dir.glob("W-42-*.jsonl"))
+
+
+class TestBuildBackends:
+    def test_mock_only_program_wires_mock(self):
+        backends = cli_module._build_backends(
+            parse("agent A { model: mock }"), 42
+        )
+        assert set(backends) == {"mock"}
+        assert isinstance(backends["mock"], MockBackend)
+
+    def test_openai_agent_wires_from_env(self, monkeypatch):
+        monkeypatch.setenv("FUTURE_API_KEY", "k")
+        program = parse("agent A { model: mock } agent B { model: openai }")
+        backends = cli_module._build_backends(program, 1)
+        assert set(backends) == {"mock", "openai"}
+        assert isinstance(backends["openai"], OpenAIBackend)
+
+
+class TestRealBackendOptIn:
+    def test_openai_without_key_exits_2(self, tmp_path):
+        program = tmp_path / "real.future"
+        program.write_text(
+            'agent A { model: openai } workflow W { '
+            'step s { agent: A, prompt: "p", yields: x (string) } '
+            "output: s.x }",
+            encoding="utf-8",
+        )
+        proc = cli("run", str(program), env_extra={"FUTURE_API_KEY": ""})
+        assert proc.returncode == 2
+        assert "FUTURE_API_KEY" in proc.stderr
+
+    def test_mock_program_never_touches_env(self, tmp_path):
+        # a mock-only run works with no key configured at all
+        program = tmp_path / "mock.future"
+        program.write_text(
+            'agent A { model: mock } workflow W { '
+            'step s { agent: A, prompt: "p", yields: x (string) } '
+            "output: s.x }",
+            encoding="utf-8",
+        )
+        proc = cli(
+            "run", str(program), "--yes", env_extra={"FUTURE_API_KEY": ""}
+        )
+        assert proc.returncode == 0, proc.stderr
+
+    def test_openai_end_to_end_against_fake_provider(self, tmp_path):
+        provider = FakeProvider()
+        try:
+            provider.queue(200, completion(content="hello from the wire"))
+            program = tmp_path / "real.future"
+            program.write_text(
+                'agent A { model: openai } workflow W { '
+                'step s { agent: A, prompt: "p", yields: x (string) } '
+                "output: s.x }",
+                encoding="utf-8",
+            )
+            proc = cli(
+                "run",
+                str(program),
+                "--journal",
+                str(tmp_path / "j.jsonl"),
+                env_extra={
+                    "FUTURE_API_KEY": "test-key",
+                    "FUTURE_BASE_URL": provider.url,
+                    "FUTURE_MODEL": "test-model",
+                },
+            )
+            assert proc.returncode == 0, proc.stderr
+            assert json.loads(proc.stdout) == "hello from the wire"
+            assert provider.requests[0]["model"] == "test-model"
+            assert provider.auth_headers == ["Bearer test-key"]
+        finally:
+            provider.close()
+
+    def test_mixed_models_select_backends_per_agent(self, tmp_path):
+        provider = FakeProvider()
+        try:
+            provider.queue(200, completion(content="wire answer"))
+            program = tmp_path / "mixed.future"
+            program.write_text(
+                "agent M { model: mock } agent O { model: openai } "
+                "workflow W { "
+                'step a { agent: M, prompt: "p", yields: x (string) } '
+                'step b { agent: O, requires: a, prompt: "Use {a.x}", '
+                'yields: y (string) } '
+                "output: b.y }",
+                encoding="utf-8",
+            )
+            proc = cli(
+                "run",
+                str(program),
+                "--seed",
+                "7",
+                "--journal",
+                str(tmp_path / "j.jsonl"),
+                env_extra={
+                    "FUTURE_API_KEY": "test-key",
+                    "FUTURE_BASE_URL": provider.url,
+                },
+            )
+            assert proc.returncode == 0, proc.stderr
+            assert json.loads(proc.stdout) == "wire answer"
+            assert len(provider.requests) == 1  # only agent O hit the wire
+            user_message = provider.requests[0]["messages"][-1]["content"]
+            assert user_message.startswith("Use Mock analysis of")
+        finally:
+            provider.close()
