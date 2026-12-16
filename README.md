@@ -1,8 +1,9 @@
 # FUTURE — the agent language
 
 **Invent. Compile. Inspire.** — FUTURE is a domain-specific language for orchestrating AI agents
-with a security mindset. Existing agent frameworks are libraries with deny-nothing defaults;
-FUTURE makes safety a *language-level construct*.
+with a security mindset. Coding agents enforce permissions through harness settings and
+interactive prompts — policy attached to the agent, not the program. FUTURE makes safety a
+*language-level construct*: grants, budgets, and human gates are syntax in the workflow itself.
 
 ```future
 agent Researcher {

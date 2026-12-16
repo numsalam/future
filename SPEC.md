@@ -6,9 +6,13 @@ nothing safety-relevant is left to convention.
 
 ## 1. Philosophy
 
-Agent frameworks today (LangChain, CrewAI, AutoGen) are *libraries* with deny-nothing
-defaults: any code can call any tool, spend any amount, and skip any check. FUTURE
-inverts this. Safety properties are **language-level constructs**:
+Coding agents (Claude Code, Codex) enforce permissions through harness
+configuration and interactive prompts — effective, but the policy is attached
+to the *agent*, not to the *program*. Orchestration libraries (LangChain,
+CrewAI, AutoGen) leave safety to whatever the developer remembers to code.
+Neither declares cost budgets or conditional human-approval checkpoints as
+first-class constructs. FUTURE inverts this. Safety properties are
+**language-level constructs**:
 
 - A tool call the agent was not granted is a **compile-time error** (statically checkable
   from grants alone), not a runtime surprise.
