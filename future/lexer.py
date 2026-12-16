@@ -53,7 +53,21 @@ class Lexer:
         self._col = 1
 
     def tokens(self) -> list[Token]:
-        """Tokenize the whole source; the final token is always EOF."""
+        """Tokenize the whole source; the final token is always EOF.
+
+        Comment tokens are dropped here — the parser never sees them;
+        `all_tokens` keeps them for tooling (fmt).
+        """
+        out: list[Token] = []
+        while True:
+            tok = self._next_token()
+            if tok.kind != "COMMENT":
+                out.append(tok)
+            if tok.kind == "EOF":
+                return out
+
+    def all_tokens(self) -> list[Token]:
+        """Tokenize the whole source including COMMENT tokens."""
         out: list[Token] = []
         while True:
             tok = self._next_token()
@@ -84,6 +98,12 @@ class Lexer:
         while self._peek() in (" ", "\t", "\r", "\n"):
             self._advance()
 
+    def _comment(self, line: int, col: int) -> Token:
+        chars: list[str] = []
+        while self._peek() not in ("", "\n"):
+            chars.append(self._advance())
+        return Token("COMMENT", "".join(chars), line, col)
+
     def _next_token(self) -> Token:
         self._skip_trivia()
         line, col = self._line, self._col
@@ -91,9 +111,7 @@ class Lexer:
         if ch == "":
             return Token("EOF", None, line, col)
         if ch == "#":
-            while self._peek() not in ("", "\n"):
-                self._advance()
-            return self._next_token()
+            return self._comment(line, col)
         if ch == '"':
             return self._string(line, col)
         if ch.isdigit():
@@ -161,3 +179,8 @@ class Lexer:
 def tokenize(source: str) -> list[Token]:
     """Tokenize .future source text into a token list ending in EOF."""
     return Lexer(source).tokens()
+
+
+def tokenize_all(source: str) -> list[Token]:
+    """Tokenize .future source text including COMMENT tokens (for fmt)."""
+    return Lexer(source).all_tokens()

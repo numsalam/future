@@ -7,20 +7,19 @@
 #
 #   python -m future run examples/code-review.future --seed 7 \
 #       --input patch="fix null-pointer deref in parser" --yes
-
 agent Reviewer {
     model: mock
     system: "You review code changes."
-    grants: fs.read                     # read-only: this agent cannot mutate
+    grants: fs.read # read-only: this agent cannot mutate
     budget: 30000 tokens
-    retries: 1                          # agent-level default for its steps
+    retries: 1 # agent-level default for its steps
 }
 
 agent Writer {
     model: mock
     system: "You write review reports."
-    grants: fs.write mutate             # mutation is explicit, and scoped
-    budget: 10000 tokens, 0.10 usd
+    grants: fs.write mutate # mutation is explicit, and scoped
+    budget: 10000 tokens, 0.1 usd
 }
 
 schema Review {
@@ -41,7 +40,7 @@ workflow CodeReview {
         timeout: 5 seconds
     }
 
-    gate approve_report                 # unconditional: a human always decides
+    gate approve_report # unconditional: a human always decides
 
     step file_report {
         agent: Writer

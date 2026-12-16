@@ -9,8 +9,8 @@ interactive prompts — policy attached to the agent, not the program. FUTURE ma
 agent Researcher {
     model: mock
     system: "You find credible sources."
-    grants: web.search, web.fetch          # deny-by-default: only these tools
-    budget: 50000 tokens, 0.50 usd         # hard caps, enforced by the runtime
+    grants: web.search, web.fetch # deny-by-default: only these tools
+    budget: 50000 tokens, 0.5 usd # hard caps, enforced by the runtime
 }
 
 agent Summarizer {
@@ -80,6 +80,7 @@ Built for the [Syntax Summit](https://syntax-summit.devpost.com/) hackathon (dea
 - [x] Mock backend + built-in tools + CLI (`check` / `run`)
 - [x] Real-backend seam: `model: openai` (env-configured, fail-closed, stdlib-only)
 - [x] Concurrent fork execution: `--concurrent-forks` (journal stays sequential-identical)
+- [x] Formatter: `future fmt` (canonical style, comments preserved, `--check` for CI)
 - [x] Examples + [language reference](docs/LANGUAGE.md)
 - [ ] Demo video
 
@@ -87,15 +88,17 @@ Built for the [Syntax Summit](https://syntax-summit.devpost.com/) hackathon (dea
 
 ```
 python -m future check examples/research.future
+python -m future fmt examples/*.future            # canonical formatting, in place
 python -m future run examples/research.future --seed 42 \
     --input query="quantum computing" --yes
 python -m future run examples/research.future --seed 42 \
     --input query="quantum computing" --journal run.jsonl
 ```
 
-Exit codes: `0` success, `1` workflow failure, `2` static/validation/backend
-configuration error, `3` budget/timeout abort, `4` gate denial. Every run
-writes a JSONL audit journal (default `journal/<workflow>-<seed>-<timestamp>.jsonl`).
+Exit codes: `0` success, `1` workflow failure (`fmt --check`: an unformatted
+file), `2` static/validation/backend configuration error, `3` budget/timeout
+abort, `4` gate denial. Every run writes a JSONL audit journal (default
+`journal/<workflow>-<seed>-<timestamp>.jsonl`).
 
 Real backends are opt-in per agent: `model: openai` routes that agent's steps to
 the OpenAI chat-completions adapter, configured via `FUTURE_API_KEY` and friends
@@ -125,7 +128,7 @@ Full construct-by-construct documentation: [docs/LANGUAGE.md](docs/LANGUAGE.md).
 Run the tests:
 
 ```
-python -m pytest tests/ -q        # 276 tests
+python -m pytest tests/ -q        # 300 tests
 ```
 
 Pure Python 3 standard library. No dependencies, no API keys required.

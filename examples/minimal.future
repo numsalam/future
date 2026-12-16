@@ -1,7 +1,6 @@
 # FUTURE hello-world: one agent, one step, one output.
 #
 #   python -m future run examples/minimal.future --input topic="moon bases"
-
 agent Greeter {
     model: mock
     system: "You answer in one short sentence."

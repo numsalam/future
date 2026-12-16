@@ -236,8 +236,13 @@ never re-interpolated (injection-safe by construction).
   (exit 2) — deny-by-default applies to inputs too.
 - **Determinism**: the mock backend derives responses from a seeded PRNG keyed by
   (seed, agent name, prompt hash) — identical inputs produce identical runs.
-- **Exit codes**: 0 = success, 1 = workflow failure, 2 = static (parse/validation)
-  or backend configuration error, 3 = budget/timeout abort, 4 = gate denial.
+- **Formatter**: `future fmt FILE...` renders the canonical style from the token
+  stream (comments are tokens, so nothing is dropped) and verifies the output
+  against the parsed AST before writing — a round-trip mismatch refuses to
+  write. `--check` writes nothing and exits 1 when a file would change.
+- **Exit codes**: 0 = success, 1 = workflow failure (or, for `fmt --check`, an
+  unformatted file), 2 = static (parse/validation) or backend configuration
+  error, 3 = budget/timeout abort, 4 = gate denial.
 
 ## 7. Tool registry (built-ins, mock-backed)
 

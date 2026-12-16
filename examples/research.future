@@ -2,12 +2,11 @@
 # Run:
 #   python -m future run examples/research.future --seed 42 \
 #       --input query="quantum computing" --yes
-
 agent Researcher {
     model: mock
     system: "You find credible sources."
-    grants: web.search, web.fetch          # deny-by-default: only these tools
-    budget: 50000 tokens, 0.50 usd         # hard caps, enforced by the runtime
+    grants: web.search, web.fetch # deny-by-default: only these tools
+    budget: 50000 tokens, 0.5 usd # hard caps, enforced by the runtime
 }
 
 agent Summarizer {

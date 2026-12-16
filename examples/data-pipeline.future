@@ -4,7 +4,6 @@
 #
 #   python -m future run examples/data-pipeline.future --seed 3 \
 #       --input dataset="q3 sales" --yes
-
 agent Fetcher {
     model: mock
     system: "You fetch dataset pages."
@@ -15,7 +14,7 @@ agent Fetcher {
 agent Analyst {
     model: mock
     system: "You analyze data."
-    budget: 30000 tokens, 10 seconds    # time is a budget unit too
+    budget: 30000 tokens, 10 seconds # time is a budget unit too
 }
 
 agent Publisher {

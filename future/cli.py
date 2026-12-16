@@ -1,9 +1,10 @@
-"""Command-line interface: `python -m future check|run FILE` (README).
+"""Command-line interface: `python -m future check|run|fmt FILE` (README).
 
-Exit codes per SPEC.md §6: 0 success, 1 workflow failure, 2 static,
-validation, or backend configuration error, 3 budget/timeout abort,
-4 gate denial. Gates default to DENY in non-interactive runs —
-approval must be explicit (--yes).
+Exit codes per SPEC.md §6: 0 success, 1 workflow failure (or, for
+`fmt --check`, an unformatted file), 2 static, validation, or backend
+configuration error, 3 budget/timeout abort, 4 gate denial. Gates
+default to DENY in non-interactive runs — approval must be explicit
+(--yes).
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ import os
 import sys
 import time
 
-from future import checker, interp, lexer, nodes, parser
+from future import checker, fmt, interp, lexer, nodes, parser
 from future.backend import (
     KNOWN_MODELS,
     Backend,
@@ -27,6 +28,8 @@ from future.openai_backend import OpenAIBackend
 def main(argv: list[str] | None = None) -> int:
     """Entry point; returns the process exit code."""
     args = _build_arg_parser().parse_args(argv)
+    if args.command == "fmt":
+        return _fmt(args)
     try:
         with open(args.file, "r", encoding="utf-8") as handle:
             source = handle.read()
@@ -46,6 +49,41 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "check":
         return _report_check_ok(program)
     return _run(args, program)
+
+
+def _fmt(args: argparse.Namespace) -> int:
+    """Format files in place, or report unformatted files with --check."""
+    exit_code = 0
+    for path in args.files:
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                source = handle.read()
+        except OSError as exc:
+            print(f"future: cannot read {path}: {exc}", file=sys.stderr)
+            return 2
+        try:
+            formatted = fmt.format_source(source)
+        except (lexer.LexError, parser.ParseError) as exc:
+            print(f"future: syntax error in {path}: {exc}", file=sys.stderr)
+            exit_code = 2
+            continue
+        except fmt.RoundTripError as exc:
+            print(f"future: {path}: {exc}; file left unchanged", file=sys.stderr)
+            exit_code = 2
+            continue
+        if formatted == source:
+            continue
+        if args.check:
+            print(f"future: {path} is not formatted", file=sys.stderr)
+            exit_code = max(exit_code, 1)
+            continue
+        try:
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(formatted)
+        except OSError as exc:
+            print(f"future: cannot write {path}: {exc}", file=sys.stderr)
+            exit_code = 2
+    return exit_code
 
 
 def _report_check_ok(program: nodes.Program) -> int:
@@ -236,6 +274,17 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "check", help="parse and statically check a .future file"
     )
     p_check.add_argument("file", help="path to a .future source file")
+    p_fmt = sub.add_parser(
+        "fmt", help="format .future files in place (canonical style)"
+    )
+    p_fmt.add_argument(
+        "files", nargs="+", metavar="FILE", help=".future source file(s)"
+    )
+    p_fmt.add_argument(
+        "--check",
+        action="store_true",
+        help="report unformatted files and exit 1; write nothing",
+    )
     p_run = sub.add_parser(
         "run",
         help="execute a workflow (mock backend; agents may opt into a "

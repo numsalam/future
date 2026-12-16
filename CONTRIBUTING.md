@@ -10,7 +10,7 @@ and a full audit journal. Contributions of every size are welcome.
 git clone https://github.com/numsalam/future.git
 cd future
 python -m future check examples/research.future   # verify it works
-python -m pytest tests/ -q                        # 276 tests, ~3s
+python -m pytest tests/ -q                        # 300 tests
 ```
 
 Requirements: Python 3.10+ (pure standard library — no dependencies, no API
@@ -52,9 +52,11 @@ Additionally, by project philosophy:
 
 1. One feature or fix per PR, with tests.
 2. Keep the diff focused; style-only churn is noise.
-3. Update `README.md` / `docs/LANGUAGE.md` when behavior changes.
-4. PRs touching runtime safety (grants, budgets, gates, journal) get extra
-  review — expect questions, not criticism.
+3. Run `python -m future fmt` on changed `.future` files (`fmt --check`
+   verifies without writing).
+4. Update `README.md` / `docs/LANGUAGE.md` when behavior changes.
+5. PRs touching runtime safety (grants, budgets, gates, journal) get extra
+   review — expect questions, not criticism.
 
 ## Reporting bugs
 

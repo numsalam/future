@@ -12,6 +12,7 @@ programs live in [examples/](../examples/).
 ```
 python -m future check FILE.future          # parse + static checks, no execution
 python -m future run  FILE.future [flags]   # execute one workflow
+python -m future fmt  FILE... [--check]     # canonical formatting, in place
 ```
 
 `run` flags:
@@ -38,6 +39,16 @@ Exit codes:
 
 Gates **deny by default**: a non-interactive run without `--yes` denies every
 gate that fires. Approval must be explicit.
+
+`fmt` renders the canonical style: 4-space indent, one field per line (source
+field order preserved — fmt re-layouts, it never reorders), single space after
+`:`, single space before a trailing `#` comment, and blank lines only between
+top-level declarations and between workflow items — comments bind to the
+declaration that follows them. It renders from the token stream (comments are
+tokens, so nothing is dropped) and verifies from the AST: the output is
+re-parsed and compared position-insensitively before anything is written; a
+mismatch refuses to write (exit 2). `--check` writes nothing and exits 1 when
+any file would change.
 
 ---
 
