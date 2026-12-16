@@ -232,9 +232,12 @@ never re-interpolated (injection-safe by construction).
 |---|---|---|
 | `web.search` | read | mock: deterministic result list |
 | `web.fetch` | read | mock: deterministic page text |
+| `web.download` | mutate | mock fetch saved inside the run directory |
 | `fs.read` | read | sandboxed to run directory |
 | `fs.write` | mutate | sandboxed to run directory |
+| `fs.list` | read | sandboxed to run directory, sorted entries |
 | `http.post` | mutate | mock transport in mock mode |
+| `http.get` | read | mock transport in mock mode |
 
 Real transports are opt-in seams (`model: openai`, configured via `FUTURE_*`
 environment variables), never the default.

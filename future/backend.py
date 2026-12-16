@@ -105,9 +105,12 @@ _VERDICTS = ("plausible", "well-supported", "contested", "promising")
 _TRIGGERS: dict[str, tuple[str, ...]] = {
     "web.search": ("search", "find", "sources"),
     "web.fetch": ("fetch", "url", "page"),
+    "web.download": ("download",),
     "fs.read": ("read file", "read from"),
     "fs.write": ("write", "save"),
+    "fs.list": ("list", "directory", "files"),
     "http.post": ("post", "publish", "send"),
+    "http.get": ("get url", "retrieve", "http get"),
 }
 
 
@@ -180,6 +183,14 @@ class MockBackend:
             return {"path": "input.txt"}
         if tool == "fs.write":
             return {"path": "report.md", "content": f"Mock report:\n{keywords}\n"}
+        if tool == "fs.list":
+            return {"path": "."}
+        if tool == "web.download":
+            digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()[:8]
+            return {"url": f"https://example.com/{digest}", "path": "page.html"}
+        if tool == "http.get":
+            digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()[:8]
+            return {"url": f"https://example.com/{digest}"}
         return {"url": "https://example.com/api", "payload": {"prompt": keywords}}
 
     def _response(

@@ -2,9 +2,9 @@
 
 Every tool declares a class — read or mutate. The static checker rejects
 mutate grants on read-class tools up front; the runtime re-verifies every
-call against grants before execution (defense in depth). fs.read/fs.write
-are real but sandboxed to the run directory; web/http tools are
-deterministic mocks.
+call against grants before execution (defense in depth). fs.read/fs.write/
+fs.list are real but sandboxed to the run directory; web/http tools are
+deterministic mocks (web.download saves its mock page inside the sandbox).
 """
 
 from __future__ import annotations
@@ -38,9 +38,15 @@ _REGISTRY: dict[str, ToolSpec] = {
     "web.fetch": ToolSpec(
         "web.fetch", READ, "Fetch a page as text (mock: deterministic)"
     ),
+    "web.download": ToolSpec(
+        "web.download", MUTATE,
+        "Fetch a page and save it in the run directory (mock: deterministic)",
+    ),
     "fs.read": ToolSpec("fs.read", READ, "Read a file inside the run directory"),
     "fs.write": ToolSpec("fs.write", MUTATE, "Write a file inside the run directory"),
+    "fs.list": ToolSpec("fs.list", READ, "List entries inside the run directory"),
     "http.post": ToolSpec("http.post", MUTATE, "POST a payload (mock transport)"),
+    "http.get": ToolSpec("http.get", READ, "GET a URL (mock transport)"),
 }
 
 
@@ -60,6 +66,7 @@ class MockTools:
     def __init__(self, run_dir: str) -> None:
         self._run_dir = os.path.abspath(run_dir)
         self.posts: list[dict] = []
+        self.gets: list[str] = []
 
     def execute(self, name: str, args: dict) -> object:
         """Execute a tool call; raises ToolError on failure."""
@@ -67,12 +74,18 @@ class MockTools:
             return self._web_search(args)
         if name == "web.fetch":
             return self._web_fetch(args)
+        if name == "web.download":
+            return self._web_download(args)
         if name == "fs.read":
             return self._fs_read(args)
         if name == "fs.write":
             return self._fs_write(args)
+        if name == "fs.list":
+            return self._fs_list(args)
         if name == "http.post":
             return self._http_post(args)
+        if name == "http.get":
+            return self._http_get(args)
         raise ToolError(f"unknown tool {name!r}")
 
     # -- sandbox -----------------------------------------------------------
@@ -80,7 +93,7 @@ class MockTools:
     def _resolve(self, path: object) -> str:
         """Confine a relative path inside the run directory (fail-closed)."""
         if not isinstance(path, str) or not path:
-            raise ToolError("fs tools require a non-empty 'path' string")
+            raise ToolError("sandboxed tools require a non-empty 'path' string")
         if os.path.isabs(path):
             raise ToolError(f"absolute paths are not allowed: {path!r}")
         full = os.path.normpath(os.path.join(self._run_dir, path))
@@ -104,7 +117,10 @@ class MockTools:
         ]
 
     def _web_fetch(self, args: dict) -> str:
-        url = str(args.get("url", ""))
+        return self._page_text(str(args.get("url", "")))
+
+    def _page_text(self, url: str) -> str:
+        """Deterministic mock page body (shared by fetch/download/http.get)."""
         digest = hashlib.sha256(url.encode("utf-8")).hexdigest()[:8]
         return (
             f"Mock page for {url}\n\n"
@@ -112,6 +128,17 @@ class MockTools:
             "Paragraph two covers the findings. Paragraph three covers "
             "the limitations and cites three mock references."
         )
+
+    def _web_download(self, args: dict) -> dict:
+        full = self._resolve(args.get("path"))
+        content = self._page_text(str(args.get("url", "")))
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w", encoding="utf-8") as handle:
+            handle.write(content)
+        return {
+            "path": args.get("path", ""),
+            "bytes": len(content.encode("utf-8")),
+        }
 
     # -- sandboxed filesystem -------------------------------------------------
 
@@ -130,7 +157,23 @@ class MockTools:
             handle.write(content)
         return {"path": args.get("path", ""), "bytes": len(content.encode("utf-8"))}
 
+    def _fs_list(self, args: dict) -> list[str]:
+        full = self._resolve(args.get("path"))
+        if not os.path.isdir(full):
+            raise ToolError(f"not a directory: {args.get('path')!r}")
+        return sorted(os.listdir(full))
+
     def _http_post(self, args: dict) -> dict:
         record = {"url": str(args.get("url", "")), "payload": args.get("payload")}
         self.posts.append(record)
         return {"status": 200, "mock": True, "url": record["url"]}
+
+    def _http_get(self, args: dict) -> dict:
+        url = str(args.get("url", ""))
+        self.gets.append(url)
+        return {
+            "status": 200,
+            "mock": True,
+            "url": url,
+            "body": self._page_text(url),
+        }

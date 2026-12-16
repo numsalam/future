@@ -380,9 +380,12 @@ future: error: line 12, col 9: prompt of step 'publish' references 'fetch'
 |---|---|---|
 | `web.search` | read | deterministic result list |
 | `web.fetch` | read | deterministic page text |
+| `web.download` | mutate | deterministic page text saved into the run directory |
 | `fs.read` | read | real, sandboxed to the run directory |
 | `fs.write` | mutate | real, sandboxed to the run directory |
+| `fs.list` | read | real, sandboxed; sorted entry names |
 | `http.post` | mutate | mock transport; payloads recorded in the journal |
+| `http.get` | read | mock transport; deterministic body |
 
 ---
 

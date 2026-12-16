@@ -86,6 +86,23 @@ class TestAgentChecks:
         found = messages("agent A { model: mock grants: web.search mutate }")
         assert any("grants 'mutate' on 'web.search', a read-class tool" in m for m in found)
 
+    def test_new_tools_are_grantable(self):
+        assert diags(
+            "agent A { model: mock grants: fs.list, web.download mutate, http.get }"
+        ) == []
+
+    def test_mutate_grant_on_fs_list_rejected(self):
+        found = messages("agent A { model: mock grants: fs.list mutate }")
+        assert any(
+            "grants 'mutate' on 'fs.list', a read-class tool" in m for m in found
+        )
+
+    def test_mutate_grant_on_http_get_rejected(self):
+        found = messages("agent A { model: mock grants: http.get mutate }")
+        assert any(
+            "grants 'mutate' on 'http.get', a read-class tool" in m for m in found
+        )
+
     def test_negative_retries_via_ast(self):
         agent = nodes.AgentDecl(
             name="A",

@@ -134,3 +134,37 @@ class TestToolProposals:
             **_kw(prompt="Write and save the report", granted=(("web.search", "read"),))
         )
         assert turn.tool_calls == ()  # fs.write not granted: never proposed
+
+    def test_fs_list_proposed_on_list_prompt(self):
+        turn = MockBackend(42).respond(
+            **_kw(prompt="list the files", granted=(("fs.list", "read"),))
+        )
+        assert len(turn.tool_calls) == 1
+        call = turn.tool_calls[0]
+        assert call.tool == "fs.list"
+        assert call.args == {"path": "."}
+
+    def test_web_download_proposed_with_url_and_path(self):
+        turn = MockBackend(42).respond(
+            **_kw(
+                prompt="download the page",
+                granted=(("web.download", "mutate"),),
+            )
+        )
+        assert len(turn.tool_calls) == 1
+        call = turn.tool_calls[0]
+        assert call.tool == "web.download"
+        assert call.args["path"] == "page.html"
+        assert call.args["url"].startswith("https://example.com/")
+
+    def test_http_get_proposed_on_retrieve_prompt(self):
+        turn = MockBackend(42).respond(
+            **_kw(
+                prompt="retrieve the data",
+                granted=(("http.get", "read"),),
+            )
+        )
+        assert len(turn.tool_calls) == 1
+        call = turn.tool_calls[0]
+        assert call.tool == "http.get"
+        assert call.args["url"].startswith("https://example.com/")

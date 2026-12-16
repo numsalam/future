@@ -223,6 +223,57 @@ class TestGrants:
         assert call_event["granted"] is False
 
 
+class TestNewTools:
+    """New registry tools end to end: proposal, grant check, journal."""
+
+    def test_fs_list_runs_and_journals(self, tmp_path):
+        (tmp_path / "b.txt").write_text("b")
+        (tmp_path / "a.txt").write_text("a")
+        source = (
+            "agent A { model: mock, grants: fs.list } workflow W { "
+            'step s { agent: A, prompt: "list the files", yields: x (string) } '
+            "output: s.x }"
+        )
+        _result, journal = run_source(
+            source, MockBackend(42), run_dir=str(tmp_path)
+        )
+        call = next(e for e in journal.events if e["kind"] == "tool_call")
+        assert call["tool"] == "fs.list"
+        assert call["granted"] is True
+        assert call["result"] == ["a.txt", "b.txt"]
+
+    def test_web_download_runs_and_journals(self, tmp_path):
+        source = (
+            "agent A { model: mock, grants: web.download mutate } workflow W { "
+            'step s { agent: A, prompt: "download the page", '
+            'yields: x (string) } output: s.x }'
+        )
+        _result, journal = run_source(
+            source, MockBackend(42), run_dir=str(tmp_path)
+        )
+        call = next(e for e in journal.events if e["kind"] == "tool_call")
+        assert call["tool"] == "web.download"
+        assert call["granted"] is True
+        assert call["result"]["path"] == "page.html"
+        saved = (tmp_path / "page.html").read_text()
+        assert saved.startswith("Mock page for https://example.com/")
+
+    def test_http_get_runs_and_journals(self, tmp_path):
+        source = (
+            "agent A { model: mock, grants: http.get } workflow W { "
+            'step s { agent: A, prompt: "retrieve the data", '
+            'yields: x (string) } output: s.x }'
+        )
+        _result, journal = run_source(
+            source, MockBackend(42), run_dir=str(tmp_path)
+        )
+        call = next(e for e in journal.events if e["kind"] == "tool_call")
+        assert call["tool"] == "http.get"
+        assert call["granted"] is True
+        assert call["result"]["status"] == 200
+        assert "Mock page for" in call["result"]["body"]
+
+
 class TestValidationAndRetries:
     def test_schema_failure_retries_then_fails(self):
         source = (

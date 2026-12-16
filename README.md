@@ -124,7 +124,7 @@ Full construct-by-construct documentation: [docs/LANGUAGE.md](docs/LANGUAGE.md).
 Run the tests:
 
 ```
-python -m pytest tests/ -q        # 246 tests
+python -m pytest tests/ -q        # 269 tests
 ```
 
 Pure Python 3 standard library. No dependencies, no API keys required.
