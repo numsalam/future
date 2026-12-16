@@ -129,3 +129,10 @@ python -m pytest tests/ -q        # 276 tests
 ```
 
 Pure Python 3 standard library. No dependencies, no API keys required.
+
+## Donate
+
+If FUTURE is useful to you, donations are welcome:
+
+- **ETH**: `0x62F3B64aC42C9EE0630B82d78db8a5cb08538029`
+- **Solana**: `H1SJcjKLgt8e27XFuHvJpgSBY8MNVwt2R3Lj1n758ztT`
