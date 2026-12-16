@@ -82,6 +82,7 @@ Built for the [Syntax Summit](https://syntax-summit.devpost.com/) hackathon (dea
 - [x] Concurrent fork execution: `--concurrent-forks` (journal stays sequential-identical)
 - [x] Formatter: `future fmt` (canonical style, comments preserved, `--check` for CI)
 - [x] Journal viewer: `future journal` (timeline, `--kind`/`--step` filters, `--json`, run summary)
+- [x] Warnings tier: unused yields, unused inputs, dead branches (advisory; `--strict` promotes them to errors)
 - [x] Examples + [language reference](docs/LANGUAGE.md)
 - [ ] Demo video
 
@@ -103,6 +104,13 @@ abort, `4` gate denial. Every run writes a JSONL audit journal (default
 `journal/<workflow>-<seed>-<timestamp>.jsonl`); `future journal FILE.jsonl`
 renders one as a readable timeline plus a run summary, exiting `2` on a
 malformed journal.
+
+The checker also reports advisory warnings — unused yields, unused inputs,
+dead branches. They print with a `warning:` prefix and never change exit
+codes; `--strict` (on `check` and `run`) promotes them to errors.
+`examples/research.future` contains one on purpose: the `factcheck` branch's
+verdict is computed and never read, so the flagship example shows the tier
+catching a real design smell.
 
 Real backends are opt-in per agent: `model: openai` routes that agent's steps to
 the OpenAI chat-completions adapter, configured via `FUTURE_API_KEY` and friends
@@ -132,7 +140,7 @@ Full construct-by-construct documentation: [docs/LANGUAGE.md](docs/LANGUAGE.md).
 Run the tests:
 
 ```
-python -m pytest tests/ -q        # 338 tests
+python -m pytest tests/ -q        # 373 tests
 ```
 
 Pure Python 3 standard library. No dependencies, no API keys required.

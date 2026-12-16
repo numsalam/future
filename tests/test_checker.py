@@ -22,9 +22,20 @@ def messages(source: str) -> list[str]:
 
 
 class TestCleanPrograms:
-    def test_example_file_is_clean(self):
-        example = Path(__file__).resolve().parents[1] / "examples" / "research.future"
-        assert check_program(parse(example.read_text(encoding="utf-8"))) == []
+    def test_example_files_have_no_errors(self):
+        examples = Path(__file__).resolve().parents[1] / "examples"
+        for name in (
+            "minimal.future",
+            "research.future",
+            "code-review.future",
+            "data-pipeline.future",
+        ):
+            source = (examples / name).read_text(encoding="utf-8")
+            errors = [
+                d for d in check_program(parse(source))
+                if d.severity == "error"
+            ]
+            assert errors == []
 
     def test_minimal_workflow_clean(self):
         source = AGENT + ' workflow W { input: q (string) step s { agent: A, prompt: "Hi {q}", yields: x (string) } output: s.x }'
@@ -54,7 +65,8 @@ class TestCleanPrograms:
             AGENT
             + " workflow W {"
             + " input: q (map)"
-            + ' step s { agent: A, prompt: "{q.deep}", yields: x (string) } }'
+            + ' step s { agent: A, prompt: "{q.deep}", yields: x (string) }'
+            + " output: s.x }"
         )
         assert diags(source) == []
 

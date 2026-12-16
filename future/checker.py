@@ -1,9 +1,11 @@
 """Static checker for FUTURE programs (SPEC.md §9).
 
 Collects every diagnostic in one pass — a run surfaces all issues, not
-just the first (audit-first philosophy). Programs are checked against the
-built-in tool registry; the runtime re-checks grants before every tool
-call as defense in depth.
+just the first (audit-first philosophy). Diagnostics carry a severity:
+errors block execution; warnings (unused yields, unused inputs, dead
+branches) are advisory and never block by default. Programs are checked
+against the built-in tool registry; the runtime re-checks grants before
+every tool call as defense in depth.
 
 Addressing rules (SPEC.md §3.3, §5): a step's response is addressable as
 stepName.yieldName for scalar/list yields, and as stepName.field for map
@@ -23,18 +25,19 @@ from future.strings import scan_interpolations
 
 @dataclass(frozen=True)
 class Diagnostic:
-    """One static-check failure with its source position."""
+    """One static-check finding: position, message, and severity."""
 
     message: str
     line: int
     col: int
+    severity: str = "error"
 
     def __str__(self) -> str:
         return f"line {self.line}, col {self.col}: {self.message}"
 
 
 class CheckError(Exception):
-    """Raised by require_clean when a program has diagnostics."""
+    """Raised by require_clean when a program has errors (warnings pass)."""
 
     def __init__(self, diagnostics: list[Diagnostic]) -> None:
         joined = "\n".join(str(d) for d in diagnostics)
@@ -43,17 +46,18 @@ class CheckError(Exception):
 
 
 def check_program(program: nodes.Program) -> list[Diagnostic]:
-    """Return all static diagnostics for a program (empty list = clean)."""
+    """Return all diagnostics — errors first, then warnings (empty = clean)."""
     checker = _Checker(program)
     checker.run()
     return checker.diagnostics
 
 
 def require_clean(program: nodes.Program) -> None:
-    """Raise CheckError listing every diagnostic, or pass silently."""
+    """Raise CheckError listing every error; warnings pass silently."""
     diagnostics = check_program(program)
-    if diagnostics:
-        raise CheckError(diagnostics)
+    errors = [d for d in diagnostics if d.severity == "error"]
+    if errors:
+        raise CheckError(errors)
 
 
 @dataclass
@@ -78,12 +82,19 @@ class _Checker:
     def _err(self, message: str, line: int, col: int) -> None:
         self.diagnostics.append(Diagnostic(message, line, col))
 
+    def _warn(self, message: str, line: int, col: int) -> None:
+        self.diagnostics.append(
+            Diagnostic(message, line, col, severity="warning")
+        )
+
     def run(self) -> None:
         self._collect_top_level()
         for agent in self._agents.values():
             self._check_agent(agent)
         for workflow in self._workflows:
             self._check_workflow(workflow)
+        for workflow in self._workflows:
+            self._check_warnings(workflow)
 
     # -- top level -----------------------------------------------------------
 
@@ -439,6 +450,94 @@ class _Checker:
         for name in sources:
             if state.get(name) is None:
                 visit(name, [name])
+
+    # -- warnings (SPEC.md §9 advisory tier) -------------------------------------
+
+    def _check_warnings(self, wf: nodes.WorkflowDecl) -> None:
+        used = self._referenced_heads(wf)
+        required = self._required_names(wf)
+        for inp in wf.inputs:
+            if inp.name not in used:
+                self._warn(
+                    f"unused input {inp.name!r} of workflow {wf.name!r} "
+                    "(nothing references it in a prompt, gate, or output)",
+                    inp.line,
+                    inp.col,
+                )
+        for item in wf.items:
+            if isinstance(item, nodes.StepDecl):
+                self._warn_unused_yield(item, used, "step")
+            elif isinstance(item, nodes.ForkDecl):
+                for branch in item.branches:
+                    self._warn_branch(branch, used, required)
+
+    def _referenced_heads(self, wf: nodes.WorkflowDecl) -> set[str]:
+        """Every name a prompt interpolation, gate, or output references."""
+        heads: set[str] = set()
+        for step in self._steps_of(wf):
+            if step.prompt is None:
+                continue
+            refs, _bad = scan_interpolations(step.prompt)
+            for ref in refs:
+                heads.add(ref.split(".", 1)[0])
+        for item in wf.items:
+            if isinstance(item, nodes.GateDecl):
+                if item.condition is not None:
+                    self._collect_expr_heads(item.condition, heads)
+            elif isinstance(item, nodes.OutputDecl):
+                self._collect_expr_heads(item.expr, heads)
+        return heads
+
+    def _collect_expr_heads(self, expr: nodes.Expr, heads: set[str]) -> None:
+        if isinstance(expr, nodes.Reference):
+            heads.add(expr.parts[0])
+        elif isinstance(expr, nodes.Comparison):
+            self._collect_expr_heads(expr.left, heads)
+            self._collect_expr_heads(expr.right, heads)
+
+    def _steps_of(self, wf: nodes.WorkflowDecl):
+        """Every step in the workflow, fork branches included."""
+        for item in wf.items:
+            if isinstance(item, nodes.StepDecl):
+                yield item
+            elif isinstance(item, nodes.ForkDecl):
+                for branch in item.branches:
+                    yield branch.step
+
+    def _required_names(self, wf: nodes.WorkflowDecl) -> set[str]:
+        """Every name that appears in some step's or branch's requires."""
+        names: set[str] = set()
+        for step in self._steps_of(wf):
+            names.update(step.requires)
+        return names
+
+    def _warn_unused_yield(
+        self, step: nodes.StepDecl, used: set[str], kind: str
+    ) -> None:
+        if step.yields is None or step.name in used:
+            return
+        self._warn(
+            f"unused yield {step.yields.name!r} of {kind} {step.name!r} "
+            "(nothing references it in a prompt, gate, or output)",
+            step.line,
+            step.col,
+        )
+
+    def _warn_branch(
+        self, branch: nodes.BranchDecl, used: set[str], required: set[str]
+    ) -> None:
+        step = branch.step
+        if step.yields is None or branch.name in used:
+            return
+        if branch.name in required:
+            self._warn_unused_yield(step, used, "branch")
+            return
+        self._warn(
+            f"dead branch {branch.name!r} (nothing requires or references "
+            f"its yield {step.yields.name!r})",
+            branch.line,
+            branch.col,
+        )
 
 
 def _step_allowed(head: str, step: nodes.StepDecl, own_pos: int,

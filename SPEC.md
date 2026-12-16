@@ -248,7 +248,8 @@ never re-interpolated (injection-safe by construction).
   command exits 2; unknown kinds render generically.
 - **Exit codes**: 0 = success, 1 = workflow failure (or, for `fmt --check`, an
   unformatted file), 2 = static (parse/validation) or backend configuration
-  error, 3 = budget/timeout abort, 4 = gate denial.
+  error, 3 = budget/timeout abort, 4 = gate denial. Static warnings (§9) are
+  advisory and never change exit codes; `--strict` promotes them to errors.
 
 ## 7. Tool registry (built-ins, mock-backed)
 
@@ -294,3 +295,25 @@ names are contextual (recognized positionally, not reserved).
 8. Budget/timeout/retry values out of domain (negative, non-integer where required,
    non-positive timeout)
 9. Unknown model name in an agent (known models: `mock`, `openai`)
+
+Checks 1–9 are **errors**: they fail `check` and `run` before any execution
+(exit 2). On top of them the checker reports an advisory **warnings tier** —
+code smells that never block execution and never change exit codes:
+
+10. **Unused yield** — a step/branch declares `yields` and no reference in the
+    workflow (prompt interpolation, gate condition, or output) names it.
+    `requires` orders execution but does not read data, so it does not count.
+11. **Unused input** — a workflow input that no reference (prompt, gate, or
+    output) names.
+12. **Dead branch** — a branch that declares `yields` and that nothing
+    requires or references. The unused-yield warning is suppressed for a dead
+    branch (one warning, the stronger statement); a required branch with an
+    unread yield reports unused yield instead. Branches without `yields` are
+    never dead-warned — their side effects can be the point.
+
+Warnings carry line/column like errors, are deterministic (inputs in
+declaration order, then items in declaration order, after all errors), and
+print with a `warning:` prefix: `check` still exits 0 with its `OK:` line;
+`run` prints them and proceeds. `--strict` (on `check` and `run`) promotes
+warnings to errors: they print as errors and exit 2 — for `run`, before any
+execution. `require_clean` raises on errors only.

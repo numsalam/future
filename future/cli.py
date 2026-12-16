@@ -6,6 +6,8 @@ configuration error, 3 budget/timeout abort, 4 gate denial. Gates
 default to DENY in non-interactive runs — approval must be explicit
 (--yes). The `journal` viewer exits 2 on a malformed journal file and
 0 otherwise; the run's own status lives in the records, not the exit.
+Static warnings (SPEC.md §9) print with a warning prefix and never
+change exit codes; --strict promotes them to errors.
 """
 
 from __future__ import annotations
@@ -45,9 +47,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"future: syntax error: {exc}", file=sys.stderr)
         return 2
     diagnostics = checker.check_program(program)
-    if diagnostics:
-        for diag in diagnostics:
-            print(f"future: error: {diag}", file=sys.stderr)
+    has_errors = any(d.severity == "error" for d in diagnostics)
+    for diag in diagnostics:
+        label = "error" if diag.severity == "error" or args.strict else "warning"
+        print(f"future: {label}: {diag}", file=sys.stderr)
+    if has_errors or (args.strict and diagnostics):
         return 2
     if args.command == "check":
         return _report_check_ok(program)
@@ -302,6 +306,11 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "check", help="parse and statically check a .future file"
     )
     p_check.add_argument("file", help="path to a .future source file")
+    p_check.add_argument(
+        "--strict",
+        action="store_true",
+        help="promote warnings to errors (exit 2)",
+    )
     p_fmt = sub.add_parser(
         "fmt", help="format .future files in place (canonical style)"
     )
@@ -373,5 +382,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         default=[],
         metavar="NAME=VALUE",
         help="workflow input (repeatable)",
+    )
+    p_run.add_argument(
+        "--strict",
+        action="store_true",
+        help="promote warnings to errors: refuse to start the run",
     )
     return ap

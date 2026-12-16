@@ -27,6 +27,7 @@ python -m future journal FILE.jsonl [flags] # audit timeline + run summary
 | `--concurrent-forks` | run fork branches concurrently (journal order stays deterministic) |
 | `--journal PATH` | audit journal path (default `journal/<wf>-<seed>-<ts>.jsonl`) |
 | `--run-dir DIR` | sandbox directory for `fs.*` tools (default `.`) |
+| `--strict` | promote static warnings to errors: refuse to start the run |
 
 Exit codes:
 
@@ -40,6 +41,13 @@ Exit codes:
 
 Gates **deny by default**: a non-interactive run without `--yes` denies every
 gate that fires. Approval must be explicit.
+
+The checker reports two severities: **errors** block execution (exit 2);
+**warnings** — unused yields, unused inputs, dead branches — are advisory.
+They print with a `warning:` prefix and never change exit codes: `check`
+still exits 0 with its `OK:` line, `run` prints them and proceeds.
+`--strict` (on `check` and `run`) promotes warnings to errors: they print as
+errors and exit 2 — for `run`, before anything executes.
 
 `fmt` renders the canonical style: 4-space indent, one field per line (source
 field order preserved — fmt re-layouts, it never reorders), single space after
@@ -350,11 +358,25 @@ intentionally absent from v0.1 — conditions compare, they do not compute.
 8. Budget/timeout/retry values out of domain (negative, non-positive timeout)
 9. Unknown model name in an agent (known models: `mock`, `openai`)
 
+On top of the errors, the checker reports advisory **warnings** — code
+smells that never block execution:
+
+- **unused yield** — a step/branch declares `yields` and nothing references
+  it in a prompt, gate, or output (`requires` does not count: it orders
+  execution, it does not read data)
+- **unused input** — a workflow input nothing references
+- **dead branch** — a branch with `yields` that nothing requires or
+  references (the unused-yield warning is suppressed for it — one warning,
+  the stronger statement; a required branch with an unread yield reports
+  unused yield instead)
+
 Diagnostics carry line/column positions:
 
 ```
 future: error: line 12, col 9: prompt of step 'publish' references 'fetch'
         which is not available at that point (add it to requires)
+future: warning: line 46, col 9: dead branch 'factcheck' (nothing requires
+        or references its yield 'verdict')
 ```
 
 ---
