@@ -240,6 +240,12 @@ never re-interpolated (injection-safe by construction).
   stream (comments are tokens, so nothing is dropped) and verifies the output
   against the parsed AST before writing — a round-trip mismatch refuses to
   write. `--check` writes nothing and exits 1 when a file would change.
+- **Journal viewer**: `future journal FILE.jsonl` renders a run journal as a
+  readable timeline (one line per event) plus a closing summary (status, total
+  usage vs caps, gate decisions). `--kind`/`--step` filter the timeline;
+  `--json` passes the filtered records through as JSONL. Parsing is
+  fail-closed: a malformed line is reported with its line number and the
+  command exits 2; unknown kinds render generically.
 - **Exit codes**: 0 = success, 1 = workflow failure (or, for `fmt --check`, an
   unformatted file), 2 = static (parse/validation) or backend configuration
   error, 3 = budget/timeout abort, 4 = gate denial.

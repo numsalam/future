@@ -1,10 +1,11 @@
-"""Command-line interface: `python -m future check|run|fmt FILE` (README).
+"""Command-line interface: `python -m future check|run|fmt|journal FILE` (README).
 
 Exit codes per SPEC.md §6: 0 success, 1 workflow failure (or, for
 `fmt --check`, an unformatted file), 2 static, validation, or backend
 configuration error, 3 budget/timeout abort, 4 gate denial. Gates
 default to DENY in non-interactive runs — approval must be explicit
-(--yes).
+(--yes). The `journal` viewer exits 2 on a malformed journal file and
+0 otherwise; the run's own status lives in the records, not the exit.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ import os
 import sys
 import time
 
-from future import checker, fmt, interp, lexer, nodes, parser
+from future import checker, fmt, interp, journal, lexer, nodes, parser
 from future.backend import (
     KNOWN_MODELS,
     Backend,
@@ -30,6 +31,8 @@ def main(argv: list[str] | None = None) -> int:
     args = _build_arg_parser().parse_args(argv)
     if args.command == "fmt":
         return _fmt(args)
+    if args.command == "journal":
+        return _journal(args)
     try:
         with open(args.file, "r", encoding="utf-8") as handle:
             source = handle.read()
@@ -84,6 +87,31 @@ def _fmt(args: argparse.Namespace) -> int:
             print(f"future: cannot write {path}: {exc}", file=sys.stderr)
             exit_code = 2
     return exit_code
+
+
+def _journal(args: argparse.Namespace) -> int:
+    """Render a run journal as a timeline plus a closing summary."""
+    try:
+        events = journal.load_events(args.file)
+    except OSError as exc:
+        print(f"future: cannot read {args.file}: {exc}", file=sys.stderr)
+        return 2
+    except journal.JournalError as exc:
+        print(f"future: {exc}", file=sys.stderr)
+        return 2
+    shown = journal.filter_events(events, args.kind, args.step)
+    if args.json:
+        for event in shown:
+            print(json.dumps(event, default=str))
+        return 0
+    lines = journal.render_timeline(shown)
+    for line in lines:
+        print(line)
+    if lines:
+        print()
+    for line in journal.render_summary(events):
+        print(line)
+    return 0
 
 
 def _report_check_ok(program: nodes.Program) -> int:
@@ -284,6 +312,30 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--check",
         action="store_true",
         help="report unformatted files and exit 1; write nothing",
+    )
+    p_journal = sub.add_parser(
+        "journal",
+        help="render a run journal (.jsonl) as a readable timeline",
+    )
+    p_journal.add_argument("file", help="path to a run journal (.jsonl)")
+    p_journal.add_argument(
+        "--kind",
+        action="append",
+        default=[],
+        metavar="KIND",
+        help="show only these event kinds (repeatable)",
+    )
+    p_journal.add_argument(
+        "--step",
+        action="append",
+        default=[],
+        metavar="STEP",
+        help="show only these steps (repeatable; AND with --kind)",
+    )
+    p_journal.add_argument(
+        "--json",
+        action="store_true",
+        help="print the filtered records as JSONL (no timeline or summary)",
     )
     p_run = sub.add_parser(
         "run",

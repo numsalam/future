@@ -13,6 +13,7 @@ programs live in [examples/](../examples/).
 python -m future check FILE.future          # parse + static checks, no execution
 python -m future run  FILE.future [flags]   # execute one workflow
 python -m future fmt  FILE... [--check]     # canonical formatting, in place
+python -m future journal FILE.jsonl [flags] # audit timeline + run summary
 ```
 
 `run` flags:
@@ -49,6 +50,17 @@ tokens, so nothing is dropped) and verifies from the AST: the output is
 re-parsed and compared position-insensitively before anything is written; a
 mismatch refuses to write (exit 2). `--check` writes nothing and exits 1 when
 any file would change.
+
+`journal` renders a run journal in the terminal: one line per event (seq,
+kind, and the salient fields — step for `prompt`, tool + granted flag for
+`tool_call`, decision for `gate`, cause for `abort`, spent/caps for
+`budget`), then a closing summary: workflow, status, total usage vs. budget
+caps per agent, and every gate decision. `--kind`/`--step` (both repeatable,
+combined as AND) filter the timeline; the summary always describes the whole
+journal. `--json` prints the filtered records as JSONL for scripting. Parsing
+is fail-closed: any malformed line is reported with its line number and the
+command exits 2 — nothing is silently skipped. Unknown kinds render
+generically, so a viewer built today reads journals from a future runtime.
 
 ---
 
