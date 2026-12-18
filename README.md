@@ -70,7 +70,7 @@ workflow Research {
 
 ## Status
 
-Built for the [Syntax Summit](https://syntax-summit.devpost.com/) hackathon (deadline Jan 14, 2027).
+Built for the [Syntax Summit](https://devpost.com/software/future-g4yk5i) hackathon (deadline Jan 14, 2027).
 
 - [x] Language spec v0.1 ([SPEC.md](SPEC.md))
 - [x] Lexer
