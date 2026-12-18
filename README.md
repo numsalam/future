@@ -83,6 +83,7 @@ Built for the [Syntax Summit](https://syntax-summit.devpost.com/) hackathon (dea
 - [x] Formatter: `future fmt` (canonical style, comments preserved, `--check` for CI)
 - [x] Journal viewer: `future journal` (timeline, `--kind`/`--step` filters, `--json`, run summary)
 - [x] Warnings tier: unused yields, unused inputs, dead branches (advisory; `--strict` promotes them to errors)
+- [x] Editor support: TextMate grammar + VS Code extension (syntax highlighting for `.future`)
 - [x] Examples + [language reference](docs/LANGUAGE.md)
 - [ ] Demo video
 
@@ -137,10 +138,20 @@ python -m future run examples/code-review.future --seed 7 \
 
 Full construct-by-construct documentation: [docs/LANGUAGE.md](docs/LANGUAGE.md).
 
+## Editor support
+
+`editors/vscode/` contains a TextMate grammar plus a minimal extension manifest:
+
+- **VS Code**: open the `editors/vscode` folder and press **F5** — an Extension
+  Development Host opens with `.future` files highlighted. Package a `.vsix` with
+  `npx @vscode/vsce package`.
+- **Other editors**: `syntaxes/future.tmLanguage.json` is a plain TextMate grammar,
+  so Sublime Text and other TextMate-compatible editors can load it directly.
+
 Run the tests:
 
 ```
-python -m pytest tests/ -q        # 373 tests
+python -m pytest tests/ -q        # 392 tests
 ```
 
 Pure Python 3 standard library. No dependencies, no API keys required.

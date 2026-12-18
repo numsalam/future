@@ -1,0 +1,108 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "FUTURE",
+  "scopeName": "source.future",
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#string" },
+    { "include": "#declaration" },
+    { "include": "#property" },
+    { "include": "#declaration-bare" },
+    { "include": "#keyword" },
+    { "include": "#constant-language" },
+    { "include": "#constant-other" },
+    { "include": "#type" },
+    { "include": "#unit" },
+    { "include": "#number" },
+    { "include": "#operator" },
+    { "include": "#reference" },
+    { "include": "#bracket" },
+    { "include": "#separator" }
+  ],
+  "repository": {
+    "comment": {
+      "match": "(#).*$",
+      "captures": { "1": { "name": "punctuation.definition.comment.future" } },
+      "name": "comment.line.number-sign.future"
+    },
+    "string": {
+      "name": "string.quoted.double.future",
+      "begin": "\"",
+      "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.future" } },
+      "end": "\"",
+      "endCaptures": { "0": { "name": "punctuation.definition.string.end.future" } },
+      "patterns": [
+        {
+          "match": "\\\\[nt\"\\\\]",
+          "name": "constant.character.escape.future"
+        },
+        {
+          "match": "\\{[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*\\}",
+          "name": "variable.interpolation.future"
+        }
+      ]
+    },
+    "declaration": {
+      "match": "^\\s*(agent|workflow|schema|step|fork|branch|gate)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "storage.type.declaration.future" },
+        "2": { "name": "entity.name.type.future" }
+      }
+    },
+    "property": {
+      "match": "([A-Za-z_][A-Za-z0-9_]*)\\s*(:)",
+      "captures": {
+        "1": { "name": "support.type.property-name.future" },
+        "2": { "name": "punctuation.separator.key-value.future" }
+      }
+    },
+    "declaration-bare": {
+      "match": "\\b(agent|workflow|schema|step|fork|branch|gate)\\b",
+      "name": "storage.type.declaration.future"
+    },
+    "keyword": {
+      "match": "\\b(when|input|output|yields|requires|retry|backoff|timeout|validate)\\b",
+      "name": "keyword.other.future"
+    },
+    "constant-language": {
+      "match": "\\b(true|false)\\b",
+      "name": "constant.language.future"
+    },
+    "constant-other": {
+      "match": "\\b(mock|openai|read|mutate|linear|exponential)\\b",
+      "name": "constant.other.future"
+    },
+    "type": {
+      "match": "\\b(string|number|list|map|bool)\\b",
+      "name": "support.type.future"
+    },
+    "unit": {
+      "match": "\\b(tokens|usd|seconds)\\b",
+      "name": "constant.other.unit.future"
+    },
+    "number": {
+      "match": "\\b[0-9]+(\\.[0-9]+)?\\b",
+      "name": "constant.numeric.future"
+    },
+    "operator": {
+      "match": "(==|!=|<=|>=|<|>|=)",
+      "name": "keyword.operator.comparison.future"
+    },
+    "reference": {
+      "match": "\\b([A-Za-z_][A-Za-z0-9_]*)(\\.)([A-Za-z_][A-Za-z0-9_]*)\\b",
+      "captures": {
+        "1": { "name": "variable.other.future" },
+        "2": { "name": "punctuation.separator.future" },
+        "3": { "name": "variable.other.member.future" }
+      }
+    },
+    "bracket": {
+      "match": "[{}()]",
+      "name": "punctuation.definition.bracket.future"
+    },
+    "separator": {
+      "match": "[,;]",
+      "name": "punctuation.separator.future"
+    }
+  }
+}

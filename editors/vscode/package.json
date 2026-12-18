@@ -1,0 +1,31 @@
+{
+  "name": "future-lang",
+  "displayName": "FUTURE",
+  "description": "Language support for FUTURE — the security-first AI agent orchestration language",
+  "version": "0.2.0",
+  "license": "MIT",
+  "publisher": "numsalam",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/numsalam/future"
+  },
+  "engines": { "vscode": "^1.70.0" },
+  "categories": ["Programming Languages"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "future",
+        "aliases": ["FUTURE", "future"],
+        "extensions": [".future"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "future",
+        "scopeName": "source.future",
+        "path": "./syntaxes/future.tmLanguage.json"
+      }
+    ]
+  }
+}
