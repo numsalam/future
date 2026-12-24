@@ -9,8 +9,12 @@ and a full audit journal. Contributions of every size are welcome.
 ```
 git clone https://github.com/numsalam/future.git
 cd future
+python -m venv .venv                              # optional, keeps things tidy
+source .venv/bin/activate
+pip install pytest                                # the only dev dependency
 python -m future check examples/research.future   # verify it works
-python -m pytest tests/ -q                        # 373 tests
+python -m future fmt --check examples/*.future    # formatting gate
+python -m pytest tests/ -q                        # 392 tests
 ```
 
 Requirements: Python 3.10+ (pure standard library — no dependencies, no API
@@ -18,7 +22,8 @@ keys). `pytest` is only needed to run the test suite.
 
 ## Where to start
 
-See the issue tracker for `good first issue` labels. Typical entry points:
+Look for the `good first issue` and `woc-2027` labels in the issue tracker
+(`woc-2027` marks ECWoC / Winter of Code 2027 starter issues). Typical entry points:
 
 - Add a tool to the registry (`future/tools.py`) with tests
 - Write a new example workflow (`examples/`)
