@@ -1,0 +1,71 @@
+# FUTURE demo: support-ticket triage. Classify the ticket, fan out
+# urgency and policy checks, then require a human gate before any
+# refund is posted. The Refunder may call http.post only after the
+# gate approves. Run without --yes and the gate DENIES (exit 4).
+#
+#   python -m future run examples/ticket-triage.future --seed 11 \
+#       --input ticket="charged twice for order 4412" --yes
+agent Classifier {
+    model: mock
+    system: "You classify support tickets."
+    budget: 15000 tokens
+}
+
+agent Analyst {
+    model: mock
+    system: "You assess urgency and refund policy."
+    budget: 20000 tokens
+}
+
+agent Refunder {
+    model: mock
+    system: "You post approved refunds."
+    grants: http.post mutate # mutation is explicit, and scoped
+    budget: 10000 tokens, 0.1 usd
+}
+
+schema Classification {
+    category: string
+    urgency: number
+}
+
+schema Policy {
+    refundable: bool
+    reason: string
+}
+
+workflow Triage {
+    input: ticket (string)
+
+    step classify {
+        agent: Classifier
+        prompt: "Classify this support ticket: {ticket}."
+        yields: classification (map)
+        validate: Classification
+    }
+
+    fork {
+        branch urgency {
+            agent: Analyst
+            prompt: "Score urgency for {classify.category}: {ticket}."
+            yields: score (number)
+        }
+        branch policy {
+            agent: Analyst
+            prompt: "Check refund policy for {classify.category}."
+            yields: ruling (map)
+            validate: Policy
+        }
+    }
+
+    gate approve_refund # unconditional: a human always decides before money moves
+
+    step refund {
+        agent: Refunder
+        prompt: "Post a refund for {ticket}: {policy.reason} (urgency {urgency.score})."
+        requires: urgency, policy
+        yields: receipt (string)
+    }
+
+    output: refund.receipt
+}
